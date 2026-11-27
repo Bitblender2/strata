@@ -15,7 +15,7 @@ Tick a box when a deliverable is merged and demoed. Update the module's `status`
 | [[Phase 4 - Editing & Structure\|4 · Editing & Structure]] | 6 | 6 |
 | [[Phase 5 - Power Tools\|5 · Power Tools]] | 7 | 7 |
 | [[Phase 6 - AI Assist\|6 · AI Assist]] | 7 | 7 |
-| [[Phase 7 - Agent\|7 · Agent]] | 2 | 6 |
+| [[Phase 7 - Agent\|7 · Agent]] | 6 | 6 |
 | [[Phase 8 - Polish & Distribution\|8 · Polish & Distribution]] | 0 | 5 |
 
 ## Phase 0 — Foundation
@@ -101,11 +101,11 @@ Modules: [[AI Provider]], [[AI Schema Context]], [[AI Assist]], [[AI Chat Panel]
 Modules: [[Agent Runtime]], [[Agent Tools]], [[Safety Guard]], [[MCP Integration]]
 
 - [x] Agent loop over OpenAI tool-calling format (see [[OpenAI-Compatible Providers]])
-- [ ] Tools: list_schemas, describe_table, sample_rows, run_read_query, explain, propose_write  _(list_tables, describe_table, run_query done; propose_write to do)_
-- [ ] Read-only by default; writes require explicit user approval with diff preview  _(read-only enforced in two layers; approved writes to do)_
-- [ ] Row / time / cost limits, per-connection permissions  _(50 rows to the model, 500 shown, 15 s timeout, 8 steps; per-connection permissions to do)_
+- [x] Tools: list_tables, describe_table, run_query (covers samples and EXPLAIN), propose_change
+- [x] Read-only by default; writes require explicit user approval with diff preview
+- [x] Row / time / cost limits, per-connection permissions
 - [x] Visible step-by-step transcript, stop button
-- [ ] Expose app tools as an MCP server; optionally consume external MCP servers
+- [x] Expose app tools as an MCP server (`strata mcp`); consuming external MCP servers left for later
 
 ## Phase 8 — Polish & Distribution
 Modules: [[Updater & Distribution]], [[Onboarding & Docs]], [[Testing & CI]]

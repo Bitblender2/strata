@@ -597,6 +597,26 @@ impl DatabaseSession for MySqlSession {
         })
     }
 
+    fn dry_run(&self, database: Option<String>, sql: String) -> BoxFuture<'_, Result<u64>> {
+        Box::pin(async move {
+            let mut connection = self.pool.acquire().await?;
+            if let Some(database) = database.filter(|database| !database.is_empty()) {
+                run_text(&mut connection, &format!("USE {}", quote_identifier(&database))).await?;
+            }
+            run_text(&mut connection, "START TRANSACTION").await?;
+            let outcome = run_mysql_statement(&mut connection, &sql, 1).await;
+            let count = match outcome {
+                Ok(StatementOutcome::Affected { rows }) => Ok(rows),
+                Ok(StatementOutcome::Rows { rows, .. }) => Ok(rows.len() as u64),
+                Err(error) => Err(anyhow::anyhow!(error.message)),
+            };
+            if run_text(&mut connection, "ROLLBACK").await.is_err() {
+                connection.close_on_drop();
+            }
+            count
+        })
+    }
+
     fn server_activity(&self) -> BoxFuture<'_, Result<ServerActivity>> {
         Box::pin(async move {
             let sessions = text_page(&sqlx::query(queries::ACTIVITY).fetch_all(&self.pool).await?)?;
@@ -707,6 +727,9 @@ mod tests {
             .await
             .unwrap();
         assert!(write.outcome.unwrap_err().message.to_lowercase().contains("read only"));
+        assert_eq!(session.count_rows(database.clone(), database.clone(), "items".into(), vec![], None).await.unwrap(), 1);
+        let would = session.dry_run(Some(database.clone()), "DELETE FROM items".into()).await.unwrap();
+        assert_eq!(would, 1);
         assert_eq!(session.count_rows(database.clone(), database.clone(), "items".into(), vec![], None).await.unwrap(), 1);
         session.run_ddl(String::new(), vec!["DROP DATABASE strata_test".into()]).await.unwrap();
     }

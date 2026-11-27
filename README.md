@@ -27,14 +27,35 @@ A fast, native database manager for PostgreSQL and MySQL, written in Rust with [
 - Query history and saved queries
 - Command palette (⇧⌘P)
 
+**AI assistant** (any OpenAI-compatible provider: OpenAI, OpenRouter, Groq, Together, Azure OpenAI, Ollama, LM Studio, or a custom URL)
+- Ask questions in plain language; the assistant can run read-only queries and shows the results as tables
+- Write SQL, explain queries, fix errors and suggest optimizations; generated SQL is inserted, never run for you
+- Proposed changes run only after you approve them, with a dry-run row count first
+- Per-connection AI access (off, schema only, read data, propose changes); production connections never allow AI changes
+- API keys stay in the macOS Keychain
+
+### Use Strata's database tools from other AI apps (MCP)
+
+`strata mcp` runs a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio with read-only tools (`list_tables`, `describe_table`, `run_query`) for one of your saved connections. Passwords come from the Keychain, and the connection's AI access setting applies.
+
+```json
+{
+  "mcpServers": {
+    "strata-shop": {
+      "command": "/path/to/strata",
+      "args": ["mcp", "--connection", "Local PostgreSQL", "--database", "shop"]
+    }
+  }
+}
+```
+
 ## Roadmap
 
 1. ~~Foundation~~ · ~~Connections & explorer~~ · ~~Data browser~~ · ~~SQL editor~~
-2. Editing rows and table structure, transactions, foreign-key navigation
-3. SSH tunnels, SQLite, ER diagrams, EXPLAIN visualizer, server monitor, import/export
-4. AI assist using any OpenAI-compatible provider (OpenAI, OpenRouter, Groq, Ollama, LM Studio, …)
-5. A database agent with strict guardrails: read-only by default, every write needs approval
-6. Packaging for macOS, Linux and Windows
+2. ~~Editing rows and structure, transactions, foreign-key navigation~~
+3. ~~SSH tunnels, SQLite, ER diagrams, EXPLAIN, server monitor, import/export, backups~~
+4. ~~AI assist with any OpenAI-compatible provider~~ · ~~Database agent with guardrails and MCP server~~
+5. Packaging for macOS, Linux and Windows, CI and releases
 
 The full plan, architecture notes and decision records are in [`context/`](context/), an [Obsidian](https://obsidian.md) vault. Start at [`context/Home.md`](context/Home.md).
 

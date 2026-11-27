@@ -47,6 +47,7 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
     );",
     ),
     (2, "ssh and tls settings", MIGRATION_2),
+    (3, "ai access per connection", "ALTER TABLE connections ADD COLUMN ai_access TEXT NOT NULL DEFAULT 'read'"),
 ];
 
 const MIGRATION_2: &str = "ALTER TABLE connections ADD COLUMN ssh_host TEXT;

@@ -652,6 +652,26 @@ impl DatabaseSession for PostgresSession {
         })
     }
 
+    fn dry_run(&self, database: Option<String>, sql: String) -> BoxFuture<'_, Result<u64>> {
+        Box::pin(async move {
+            let database = database.unwrap_or_else(|| self.default_database.clone());
+            let pool = self.pool(&database).await?;
+            let mut connection = pool.acquire().await?;
+            run_raw(&mut connection, "BEGIN").await?;
+            run_raw(&mut connection, "SET LOCAL statement_timeout = '15s'").await?;
+            let outcome = run_pg_statement(&mut connection, &sql, 1).await;
+            let count = match outcome {
+                Ok(StatementOutcome::Affected { rows }) => Ok(rows),
+                Ok(StatementOutcome::Rows { rows, .. }) => Ok(rows.len() as u64),
+                Err(error) => Err(anyhow::anyhow!(error.message)),
+            };
+            if run_raw(&mut connection, "ROLLBACK").await.is_err() {
+                connection.close_on_drop();
+            }
+            count
+        })
+    }
+
     fn server_activity(&self) -> BoxFuture<'_, Result<ServerActivity>> {
         Box::pin(async move {
             let pool = self.pool(&self.default_database).await?;
@@ -937,6 +957,10 @@ mod tests {
             .await
             .unwrap();
         assert!(sneaky.outcome.is_ok());
+        let would_change = session
+            .dry_run(None, "UPDATE pg_catalog.pg_class SET relname = relname WHERE false".into())
+            .await;
+        assert!(would_change.is_err() || would_change.unwrap() == 0);
         let grants = session.role_grants("postgres".into()).await.unwrap();
         assert!(grants.iter().any(|grant| grant.starts_with("postgres: ")), "{grants:?}");
         session.close().await;

@@ -112,6 +112,46 @@ impl SslMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AiAccess {
+    Off,
+    SchemaOnly,
+    #[default]
+    ReadData,
+    ProposeChanges,
+}
+
+impl AiAccess {
+    pub const ALL: [AiAccess; 4] = [AiAccess::Off, AiAccess::SchemaOnly, AiAccess::ReadData, AiAccess::ProposeChanges];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AiAccess::Off => "Off",
+            AiAccess::SchemaOnly => "Schema only",
+            AiAccess::ReadData => "Read data",
+            AiAccess::ProposeChanges => "Read + propose changes",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AiAccess::Off => "off",
+            AiAccess::SchemaOnly => "schema",
+            AiAccess::ReadData => "read",
+            AiAccess::ProposeChanges => "propose",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "off" => AiAccess::Off,
+            "schema" => AiAccess::SchemaOnly,
+            "propose" => AiAccess::ProposeChanges,
+            _ => AiAccess::ReadData,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SshConfig {
     pub host: String,
@@ -141,6 +181,7 @@ pub struct ConnectionConfig {
     pub is_production: bool,
     pub ssh: Option<SshConfig>,
     pub tls: TlsFiles,
+    pub ai_access: AiAccess,
 }
 
 impl ConnectionConfig {
@@ -158,6 +199,7 @@ impl ConnectionConfig {
             is_production: false,
             ssh: None,
             tls: TlsFiles::default(),
+            ai_access: AiAccess::ReadData,
         }
     }
 
@@ -174,6 +216,14 @@ impl ConnectionConfig {
         format!("{}@{}", self.username, self.host)
     }
 
+    pub fn effective_ai_access(&self) -> AiAccess {
+        if self.is_production || self.read_only {
+            self.ai_access.min(AiAccess::ReadData)
+        } else {
+            self.ai_access
+        }
+    }
+
     pub fn address(&self) -> String {
         if self.driver.is_file_based() {
             return self.host.clone();
@@ -188,5 +238,28 @@ impl ConnectionConfig {
 impl fmt::Display for ConnectionConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{} ({} {})", self.display_name(), self.driver.label(), self.address())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn production_and_read_only_cap_ai_access() {
+        let mut config = ConnectionConfig::new("x".into(), DriverKind::Postgres);
+        config.ai_access = AiAccess::ProposeChanges;
+        assert_eq!(config.effective_ai_access(), AiAccess::ProposeChanges);
+        config.is_production = true;
+        assert_eq!(config.effective_ai_access(), AiAccess::ReadData);
+        config.ai_access = AiAccess::SchemaOnly;
+        assert_eq!(config.effective_ai_access(), AiAccess::SchemaOnly);
+        config.is_production = false;
+        config.read_only = true;
+        config.ai_access = AiAccess::ProposeChanges;
+        assert_eq!(config.effective_ai_access(), AiAccess::ReadData);
+        for access in AiAccess::ALL {
+            assert_eq!(AiAccess::parse(access.as_str()), access);
+        }
     }
 }

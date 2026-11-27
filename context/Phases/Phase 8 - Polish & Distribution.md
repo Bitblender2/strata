@@ -1,7 +1,7 @@
 ---
 type: phase
 phase: 8
-status: planned
+status: next
 tags: [phase]
 ---
 # Phase 8 — Polish & Distribution

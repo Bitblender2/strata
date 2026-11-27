@@ -476,6 +476,23 @@ impl DatabaseSession for SqliteSession {
         })
     }
 
+    fn dry_run(&self, _database: Option<String>, sql: String) -> BoxFuture<'_, Result<u64>> {
+        Box::pin(async move {
+            let mut connection = self.pool.acquire().await?;
+            run_plain(&mut connection, "BEGIN").await?;
+            let outcome = run_statement(&mut connection, &sql, 1).await;
+            let count = match outcome {
+                Ok(StatementOutcome::Affected { rows }) => Ok(rows),
+                Ok(StatementOutcome::Rows { rows, .. }) => Ok(rows.len() as u64),
+                Err(error) => Err(anyhow::anyhow!(error.message)),
+            };
+            if run_plain(&mut connection, "ROLLBACK").await.is_err() {
+                connection.close_on_drop();
+            }
+            count
+        })
+    }
+
     fn server_activity(&self) -> BoxFuture<'_, Result<ServerActivity>> {
         Box::pin(async move { bail!("SQLite is a file, so it has no server sessions to monitor") })
     }
@@ -588,6 +605,8 @@ mod tests {
         assert_eq!(session.count_rows("main".into(), "main".into(), "books".into(), vec![], None).await.unwrap(), 2);
         let read = session.query_read_only(None, "SELECT count(*) FROM books".into(), 10).await.unwrap();
         assert!(read.outcome.is_ok());
+        assert_eq!(session.dry_run(None, "DELETE FROM books".into()).await.unwrap(), 2);
+        assert_eq!(session.count_rows("main".into(), "main".into(), "books".into(), vec![], None).await.unwrap(), 2);
 
         session.close().await;
         std::fs::remove_file(&path).ok();

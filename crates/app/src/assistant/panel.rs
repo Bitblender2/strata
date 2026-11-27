@@ -15,6 +15,7 @@ use ui::{Button, ButtonVariant, TextInput, TextInputEvent, ToastKind};
 const HISTORY_MESSAGES: usize = 12;
 
 pub enum AiPanelEvent {
+    ChangeApplied,
     Insert(String),
     Replace(String),
     Toast(ToastKind, SharedString),
@@ -36,6 +37,8 @@ pub struct AssistContext {
     pub session: Arc<dyn DatabaseSession>,
     pub database: Option<String>,
     pub dialect: &'static str,
+    pub access: db_core::AiAccess,
+    pub production: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,6 +48,13 @@ enum Role {
     Error,
 }
 
+struct Approval {
+    reason: SharedString,
+    estimate: SharedString,
+    sender: Option<tokio::sync::oneshot::Sender<bool>>,
+    decision: Option<bool>,
+}
+
 struct Step {
     title: SharedString,
     sql: Option<String>,
@@ -52,6 +62,7 @@ struct Step {
     grid: Option<Entity<DataGrid>>,
     row_count: usize,
     running: bool,
+    approval: Option<Approval>,
 }
 
 impl Step {
@@ -63,6 +74,7 @@ impl Step {
             grid: None,
             row_count: 0,
             running: true,
+            approval: None,
         }
     }
 }
@@ -214,7 +226,9 @@ impl AiPanel {
         let budget = ai_settings.max_context_chars.clamp(2_000, 60_000);
         let allow_queries = ai_settings.agent_can_query;
         let max_steps = ai_settings.max_agent_steps.clamp(1, 20) as usize;
-        let use_tools = !self.tools_unsupported;
+        let access = context.access;
+        let production = context.production;
+        let use_tools = !self.tools_unsupported && !super::agent::tools_for(access, allow_queries).is_empty();
         let session = context.session.clone();
         let database = context.database.clone();
         let sql_for_context = current_sql.clone();
@@ -231,7 +245,7 @@ impl AiPanel {
                     }
                     let mut system = ai::system_prompt(dialect, &database, &schema);
                     if use_tools {
-                        system.push_str(super::agent::AGENT_INSTRUCTIONS);
+                        system.push_str(&super::agent::instructions(access, allow_queries));
                     }
                     let mut messages = vec![ChatMessage::System(system)];
                     let start = this.history.len().saturating_sub(HISTORY_MESSAGES);
@@ -260,7 +274,7 @@ impl AiPanel {
                 if cancel.load(Ordering::SeqCst) {
                     break;
                 }
-                let tools = if tools_enabled { super::agent::tools() } else { Vec::new() };
+                let tools = if tools_enabled { super::agent::tools_for(access, allow_queries) } else { Vec::new() };
                 let request = ChatRequest {
                     messages: messages.clone(),
                     tools,
@@ -333,6 +347,115 @@ impl AiPanel {
                     break;
                 }
                 for call in result.tool_calls {
+                    if call.name == "propose_change" {
+                        let content = match super::agent::check_change(&call.arguments, access, production) {
+                            super::agent::ChangeCheck::Refused(reason) => {
+                                this.update(cx, |this, cx| {
+                                    if let Some(message) = this.messages.last_mut() {
+                                        let mut step = Step::running("Change refused");
+                                        step.running = false;
+                                        step.error = Some(reason.clone().into());
+                                        message.steps.push(step);
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                                format!("Refused: {reason}")
+                            }
+                            super::agent::ChangeCheck::Ready { sql, reason, structural } => {
+                                this.update(cx, |this, cx| {
+                                    this.status = Some("Checking how many rows would change…".into());
+                                    cx.notify();
+                                })
+                                .ok();
+                                let estimate: SharedString = if structural {
+                                    "Changes the table structure (not dry-run)".into()
+                                } else {
+                                    let dry_session = session.clone();
+                                    let dry_database = database.clone();
+                                    let dry_sql = sql.clone();
+                                    let dry = this
+                                        .update(cx, |_, cx| db_runtime::spawn(cx, async move { dry_session.dry_run(Some(dry_database), dry_sql).await }))
+                                        .ok();
+                                    match dry {
+                                        Some(task) => match task.await {
+                                            Ok(rows) => format!("Dry run: would change {rows} row{}", if rows == 1 { "" } else { "s" }).into(),
+                                            Err(error) => format!("Dry run failed: {error:#}").into(),
+                                        },
+                                        None => return,
+                                    }
+                                };
+                                let (sender, receiver) = tokio::sync::oneshot::channel();
+                                this.update(cx, |this, cx| {
+                                    this.status = Some("Waiting for your approval…".into());
+                                    if let Some(message) = this.messages.last_mut() {
+                                        let mut step = Step::running("Proposed change");
+                                        step.running = false;
+                                        step.sql = Some(sql.clone());
+                                        step.approval = Some(Approval {
+                                            reason: reason.clone().into(),
+                                            estimate: estimate.clone(),
+                                            sender: Some(sender),
+                                            decision: None,
+                                        });
+                                        message.steps.push(step);
+                                    }
+                                    this.scroll.scroll_to_bottom();
+                                    cx.notify();
+                                })
+                                .ok();
+                                let approved = receiver.await.unwrap_or(false);
+                                if approved {
+                                    let apply_session = session.clone();
+                                    let apply_database = database.clone();
+                                    let apply_sql = sql.clone();
+                                    let Ok(task) = this.update(cx, |this, cx| {
+                                        this.status = Some("Applying the change…".into());
+                                        cx.notify();
+                                        db_runtime::spawn(cx, async move {
+                                            Ok(super::agent::apply_change(apply_session, apply_database, apply_sql, structural).await)
+                                        })
+                                    }) else {
+                                        return;
+                                    };
+                                    let outcome = task.await.unwrap_or_else(|error| Err(format!("{error:#}")));
+                                    tracing::info!("ai change approved: {}", if outcome.is_ok() { "applied" } else { "failed" });
+                                    this.update(cx, |this, cx| {
+                                        if let Some(step) = this.messages.last_mut().and_then(|message| message.steps.last_mut()) {
+                                            match &outcome {
+                                                Ok(text) => step.title = format!("Approved · {text}").into(),
+                                                Err(error) => {
+                                                    step.title = "Approved · failed".into();
+                                                    step.error = Some(error.clone().into());
+                                                }
+                                            }
+                                        }
+                                        cx.emit(AiPanelEvent::ChangeApplied);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                    match outcome {
+                                        Ok(text) => format!("The user approved it. {text}"),
+                                        Err(error) => format!("The user approved it, but it failed: {error}"),
+                                    }
+                                } else {
+                                    tracing::info!("ai change rejected");
+                                    "The user rejected this change. Don't run it; ask what they would like instead.".to_string()
+                                }
+                            }
+                        };
+                        messages.push(ChatMessage::Tool {
+                            call_id: call.id.clone(),
+                            content: content.clone(),
+                        });
+                        this.update(cx, |this, cx| {
+                            this.history.push(ChatMessage::Tool { call_id: call.id.clone(), content });
+                            this.status = Some("Thinking…".into());
+                            cx.notify();
+                        })
+                        .ok();
+                        continue;
+                    }
                     let label = match call.name.as_str() {
                         "run_query" => "Running a read-only query…",
                         "describe_table" => "Reading a table's structure…",
@@ -356,7 +479,7 @@ impl AiPanel {
                     let arguments = call.arguments.clone();
                     let Ok(tool_task) = this.update(cx, |_, cx| {
                         db_runtime::spawn(cx, async move {
-                            Ok(super::agent::execute(tool_session, tool_database, name, arguments, allow_queries).await)
+                            Ok(super::agent::execute_with_access(tool_session, tool_database, name, arguments, allow_queries, access).await)
                         })
                     }) else {
                         return;
@@ -444,7 +567,27 @@ impl AiPanel {
         cx.notify();
     }
 
+    fn decide(&mut self, message: usize, step: usize, approved: bool, cx: &mut Context<Self>) {
+        if let Some(approval) = self.messages.get_mut(message).and_then(|message| message.steps.get_mut(step)).and_then(|step| step.approval.as_mut())
+            && let Some(sender) = approval.sender.take()
+        {
+            approval.decision = Some(approved);
+            sender.send(approved).ok();
+            cx.notify();
+        }
+    }
+
     fn stop(&mut self, cx: &mut Context<Self>) {
+        for message in &mut self.messages {
+            for step in &mut message.steps {
+                if let Some(approval) = step.approval.as_mut()
+                    && let Some(sender) = approval.sender.take()
+                {
+                    approval.decision = Some(false);
+                    sender.send(false).ok();
+                }
+            }
+        }
         if let Some(cancel) = self.cancel.take() {
             cancel.store(true, Ordering::SeqCst);
             self.status = Some("Stopped".into());
@@ -563,6 +706,24 @@ impl AiPanel {
                     )
                     .when_some(step.sql.clone(), |card, sql| {
                         card.child(div().px_1().font_family(mono.clone()).text_xs().text_color(colors.text_muted).child(sql))
+                    })
+                    .when_some(step.approval.as_ref().map(|approval| (approval.reason.clone(), approval.estimate.clone(), approval.sender.is_some(), approval.decision)), |card, (reason, estimate, pending, decision)| {
+                        card.child(div().text_xs().text_color(colors.text).child(reason))
+                            .child(div().text_xs().text_color(colors.warning).child(estimate))
+                            .when(pending, |card| {
+                                card.child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .child(
+                                            Button::new(("ai-approve", id), "Approve & run")
+                                                .variant(ButtonVariant::Primary)
+                                                .on_click(cx.listener(move |this, _, _, cx| this.decide(index, position, true, cx))),
+                                        )
+                                        .child(Button::new(("ai-reject", id), "Reject").on_click(cx.listener(move |this, _, _, cx| this.decide(index, position, false, cx)))),
+                                )
+                            })
+                            .when(decision == Some(false), |card| card.child(div().text_xs().text_color(colors.text_faint).child("Rejected: nothing was changed.")))
                     })
                     .when_some(step.error.clone(), |card, error| card.child(div().text_xs().text_color(colors.danger).child(error)))
                     .when_some(step.grid.clone(), |card, grid| card.child(div().h(px(grid_height)).child(grid)))

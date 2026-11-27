@@ -1,4 +1,4 @@
-use db_core::{ConnectionConfig, DriverKind, SshConfig, SslMode, TlsFiles};
+use db_core::{AiAccess, ConnectionConfig, DriverKind, SshConfig, SslMode, TlsFiles};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, PathPromptOptions, SharedString, Window,
     actions, div, prelude::*, px,
@@ -50,6 +50,7 @@ pub struct ConnectionForm {
     ssl_mode: SslMode,
     read_only: bool,
     is_production: bool,
+    ai_access: AiAccess,
     use_ssh: bool,
     name: Entity<TextInput>,
     host: Entity<TextInput>,
@@ -131,6 +132,7 @@ impl ConnectionForm {
             ssl_mode: config.ssl_mode,
             read_only: config.read_only,
             is_production: config.is_production,
+            ai_access: config.ai_access,
             use_ssh: ssh.is_some(),
             name,
             host,
@@ -259,6 +261,7 @@ impl ConnectionForm {
             config.username = String::new();
             config.read_only = self.read_only;
             config.is_production = self.is_production;
+            config.ai_access = self.ai_access;
             return Ok(config);
         }
         let host = text(&self.host);
@@ -316,6 +319,7 @@ impl ConnectionForm {
             is_production: self.is_production,
             ssh,
             tls,
+            ai_access: self.ai_access,
         })
     }
 
@@ -565,6 +569,33 @@ impl Render for ConnectionForm {
                     }))),
                 cx,
             ))
+            .child(self.field_row(
+                "AI access",
+                SegmentedControl::new(
+                    "form-ai-access",
+                    AiAccess::ALL.map(AiAccess::label),
+                    AiAccess::ALL.iter().position(|access| *access == self.ai_access).unwrap_or(2),
+                )
+                .on_select({
+                    let this = cx.entity();
+                    move |index, _, cx| {
+                        this.update(cx, |form, cx| {
+                            form.ai_access = AiAccess::ALL[index];
+                            cx.notify();
+                        });
+                    }
+                }),
+                cx,
+            ))
+            .child(div().pl(px(LABEL_WIDTH + 12.)).text_xs().text_color(colors.text_faint).child(match self.ai_access {
+                AiAccess::Off => "The AI assistant can't use this connection.",
+                AiAccess::SchemaOnly => "The AI sees table and column names but can't run queries.",
+                AiAccess::ReadData => "The AI can run read-only queries; results go to your AI provider.",
+                AiAccess::ProposeChanges if self.is_production || self.read_only => {
+                    "Production and read-only connections are limited to Read data: the AI can't propose changes here."
+                }
+                AiAccess::ProposeChanges => "The AI can also propose changes; each one runs only after you approve it.",
+            }))
             .child(div().pl(px(LABEL_WIDTH + 12.)).child(self.render_status(cx)))
             .child(
                 div()

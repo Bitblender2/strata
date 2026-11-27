@@ -258,6 +258,11 @@ impl QueryTab {
                 Self::focus_handle_of(&self.editor, window, cx);
             }
             AiPanelEvent::Toast(kind, message) => cx.emit(QueryTabEvent::Toast(*kind, message.clone())),
+            AiPanelEvent::ChangeApplied => {
+                self.schema = SchemaCache::default();
+                self.schema_loaded_for = None;
+                cx.emit(QueryTabEvent::Toast(ToastKind::Success, "The approved change was applied".into()));
+            }
             AiPanelEvent::OpenSettings => cx.emit(QueryTabEvent::OpenAiSettings),
             AiPanelEvent::QuickAction(action) => self.run_ai(*action, window, cx),
         }
@@ -276,10 +281,13 @@ impl QueryTab {
     fn assist_context(&self, cx: &App) -> Option<AssistContext> {
         let session = self.session(cx)?;
         let database = self.database.clone().or_else(|| self.config(cx).and_then(|config| config.database));
+        let config = self.config(cx);
         Some(AssistContext {
             dialect: crate::assistant::dialect_label(session.driver()),
             session,
             database,
+            access: config.as_ref().map_or(db_core::AiAccess::ReadData, db_core::ConnectionConfig::effective_ai_access),
+            production: config.is_some_and(|config| config.is_production),
         })
     }
 
@@ -332,6 +340,13 @@ impl QueryTab {
             },
         };
         let Some(context) = self.assist_context(cx) else { return };
+        if context.access == db_core::AiAccess::Off {
+            self.ai_panel.update(cx, |panel, cx| {
+                panel.show_notice("The AI is turned off for this connection. Change it in Edit Connection → AI access.".into(), cx)
+            });
+            cx.notify();
+            return;
+        }
         if context.database.is_none() && context.session.driver() == DriverKind::MySql {
             self.ai_panel.update(cx, |panel, cx| {
                 panel.show_notice(

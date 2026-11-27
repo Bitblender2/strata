@@ -1,7 +1,7 @@
 ---
 type: phase
 phase: 7
-status: in-progress
+status: done
 tags: [phase]
 ---
 # Phase 7 — Agent
@@ -34,6 +34,8 @@ tags: [phase]
 - AI Settings → *Live data* switch (on by default) controls whether queries may run; when on, up to 50 rows per query go to the provider.
 - The panel has its own *Asking about* database picker synced with the query tab; a database named in the question is picked automatically; MySQL never guesses a database.
 - Verified live: the model ran `SELECT COUNT(*)` on local MySQL and answered with the correct count.
-- Still to do: `propose_write` with approval, production write blocking, per-connection permissions, MCP.
+- Per-connection **AI access** in the connection form; production/read-only capped at Read data.
+- `propose_change` with dry-run row count and Approve & run / Reject cards; the result goes back to the model. Stop rejects any pending approval.
+- `strata mcp` MCP server mode (read-only tools) documented in the README.
 
 Back to [[Roadmap]]

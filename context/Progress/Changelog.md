@@ -4,6 +4,13 @@ tags: [log]
 ---
 # Changelog
 
+## 2026-11-28 (Phase 7 complete)
+- Per-connection AI access (migration 3) and access-aware tools; production/read-only connections never allow AI changes.
+- `propose_change`: dry-run row count (transaction rolled back) and Approve & run / Reject cards.
+- `strata mcp`: MCP server over stdio with read-only tools; verified with the real binary.
+- Resizable AI panel (drag, collapse, double-click to reset).
+- 90 tests pass; no warnings.
+
 ## 2026-11-28 (agent: read-only queries)
 - AI panel runs read-only queries itself and shows results as tables; step cards with SQL and Open in editor.
 - Two-layer read-only safety (`sql_lang::read_only_violation` + driver `query_read_only`), live-tested to refuse writes on all three databases.

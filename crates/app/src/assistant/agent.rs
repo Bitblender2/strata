@@ -1,12 +1,22 @@
 use std::sync::Arc;
 
 use ai::ToolDefinition;
-use db_core::{DatabaseSession, RowPage, StatementOutcome};
+use db_core::{AiAccess, DatabaseSession, Mutation, RowPage, StatementOutcome};
 use serde_json::{Value, json};
 
 pub const UI_ROW_LIMIT: u32 = 500;
 const MODEL_ROW_LIMIT: usize = 50;
 const MODEL_CELL_CHARS: usize = 120;
+
+pub fn tools_for(access: AiAccess, allow_queries: bool) -> Vec<ToolDefinition> {
+    let mut tools = tools();
+    tools.retain(|tool| match tool.name.as_str() {
+        "run_query" => access >= AiAccess::ReadData && allow_queries,
+        "propose_change" => access >= AiAccess::ProposeChanges,
+        _ => access >= AiAccess::SchemaOnly,
+    });
+    tools
+}
 
 pub fn tools() -> Vec<ToolDefinition> {
     vec![
@@ -32,7 +42,82 @@ pub fn tools() -> Vec<ToolDefinition> {
                 "required": ["sql"]
             }),
         },
+        ToolDefinition {
+            name: "propose_change".into(),
+            description: "Propose ONE statement that changes data or structure (INSERT, UPDATE, DELETE, CREATE, ALTER…). Strata shows it to the user with a dry-run row count; it runs only if they approve, and you get the result back.".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "sql": {"type": "string", "description": "A single statement"},
+                    "reason": {"type": "string", "description": "One sentence explaining what it changes and why"}
+                },
+                "required": ["sql", "reason"]
+            }),
+        },
     ]
+}
+
+pub fn instructions(access: AiAccess, allow_queries: bool) -> String {
+    let mut text = String::from("\n\nTools you can use on the live database:");
+    if access >= AiAccess::SchemaOnly {
+        text.push_str(" list_tables and describe_table;");
+    }
+    if access >= AiAccess::ReadData && allow_queries {
+        text.push_str(AGENT_INSTRUCTIONS);
+    } else {
+        text.push_str(" you cannot run queries on this connection, so write SQL in ```sql blocks for the user to run.");
+    }
+    if access >= AiAccess::ProposeChanges {
+        text.push_str(" When the user asks you to change data or structure, call propose_change with exactly one statement and a short reason; the user approves or rejects it. Never claim a change happened until propose_change reports success.");
+    } else {
+        text.push_str(" You cannot make changes: show write statements in ```sql blocks for the user to run themselves.");
+    }
+    text
+}
+
+pub enum ChangeCheck {
+    Refused(String),
+    Ready { sql: String, reason: String, structural: bool },
+}
+
+pub fn check_change(raw_arguments: &str, access: AiAccess, production: bool) -> ChangeCheck {
+    let arguments: Value = serde_json::from_str(raw_arguments).unwrap_or(Value::Null);
+    let Some(sql) = argument(&arguments, "sql") else {
+        return ChangeCheck::Refused("Missing the sql argument.".into());
+    };
+    if production {
+        return ChangeCheck::Refused("This is a production connection: AI changes are blocked. Show the SQL to the user instead.".into());
+    }
+    if access < AiAccess::ProposeChanges {
+        return ChangeCheck::Refused("This connection doesn't allow AI changes. Show the SQL to the user instead.".into());
+    }
+    let statements = sql_lang::split_statements(&sql);
+    let [statement] = statements.as_slice() else {
+        return ChangeCheck::Refused("Propose exactly one statement at a time.".into());
+    };
+    match statement.kind {
+        sql_lang::StatementKind::Read => ChangeCheck::Refused("That statement only reads data: use run_query for it.".into()),
+        kind => ChangeCheck::Ready {
+            reason: argument(&arguments, "reason").unwrap_or_else(|| "No reason given".into()),
+            structural: kind == sql_lang::StatementKind::Schema,
+            sql: sql[statement.range.clone()].to_string(),
+        },
+    }
+}
+
+pub async fn apply_change(session: Arc<dyn DatabaseSession>, database: String, sql: String, structural: bool) -> Result<String, String> {
+    let result = if structural {
+        session.run_ddl(database, vec![sql.clone()]).await.map(|_| "Structure change applied.".to_string())
+    } else {
+        let mutation = Mutation {
+            sql: sql.clone(),
+            parameters: Vec::new(),
+            preview: sql.clone(),
+            expect_one_row: false,
+        };
+        session.apply_mutations(database, vec![mutation]).await.map(|_| "Change applied and committed.".to_string())
+    };
+    result.map_err(|error| format!("{error:#}"))
 }
 
 pub const AGENT_INSTRUCTIONS: &str = "\n\nYou can use tools to look at the live database: list_tables, describe_table and run_query. \
@@ -76,7 +161,15 @@ fn argument(arguments: &Value, key: &str) -> Option<String> {
     arguments.get(key).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()).map(str::to_string)
 }
 
-pub async fn execute(session: Arc<dyn DatabaseSession>, database: String, name: String, raw_arguments: String, allow_queries: bool) -> ToolOutcome {
+pub async fn execute_with_access(
+    session: Arc<dyn DatabaseSession>,
+    database: String,
+    name: String,
+    raw_arguments: String,
+    allow_queries: bool,
+    access: AiAccess,
+) -> ToolOutcome {
+    let allow_queries = allow_queries && access >= AiAccess::ReadData;
     let arguments: Value = serde_json::from_str(&raw_arguments).unwrap_or(Value::Null);
     match name.as_str() {
         "list_tables" => list_tables(session, database, argument(&arguments, "schema")).await,
@@ -294,7 +387,7 @@ mod tests {
             }
             for call in result.tool_calls {
                 ran_query |= call.name == "run_query";
-                let outcome = runtime.block_on(execute(session.clone(), "mysql".into(), call.name.clone(), call.arguments.clone(), true));
+                let outcome = runtime.block_on(execute_with_access(session.clone(), "mysql".into(), call.name.clone(), call.arguments.clone(), true, AiAccess::ReadData));
                 eprintln!("tool {} -> {}", call.name, outcome.display.title);
                 messages.push(ai::ChatMessage::Tool { call_id: call.id, content: outcome.for_model });
             }
@@ -305,6 +398,27 @@ mod tests {
         eprintln!("answer: {answer}");
         assert!(ran_query, "the model never ran a query");
         assert!(answer.contains(&actual.to_string()), "expected {actual} in: {answer}");
+    }
+
+    #[test]
+    fn tools_and_changes_follow_access_levels() {
+        let names = |access, queries| tools_for(access, queries).into_iter().map(|tool| tool.name).collect::<Vec<_>>();
+        assert!(names(AiAccess::Off, true).is_empty());
+        assert_eq!(names(AiAccess::SchemaOnly, true), vec!["list_tables", "describe_table"]);
+        assert!(names(AiAccess::ReadData, true).contains(&"run_query".to_string()));
+        assert!(!names(AiAccess::ReadData, false).contains(&"run_query".to_string()));
+        assert!(names(AiAccess::ProposeChanges, true).contains(&"propose_change".to_string()));
+
+        let update = r#"{"sql": "UPDATE users SET active = false WHERE id = 3", "reason": "deactivate"}"#;
+        assert!(matches!(check_change(update, AiAccess::ProposeChanges, false), ChangeCheck::Ready { structural: false, .. }));
+        assert!(matches!(check_change(update, AiAccess::ProposeChanges, true), ChangeCheck::Refused(_)));
+        assert!(matches!(check_change(update, AiAccess::ReadData, false), ChangeCheck::Refused(_)));
+        let ddl = r#"{"sql": "ALTER TABLE users ADD COLUMN nickname text", "reason": "x"}"#;
+        assert!(matches!(check_change(ddl, AiAccess::ProposeChanges, false), ChangeCheck::Ready { structural: true, .. }));
+        let two = r#"{"sql": "DELETE FROM a; DELETE FROM b", "reason": "x"}"#;
+        assert!(matches!(check_change(two, AiAccess::ProposeChanges, false), ChangeCheck::Refused(_)));
+        let read = r#"{"sql": "SELECT 1", "reason": "x"}"#;
+        assert!(matches!(check_change(read, AiAccess::ProposeChanges, false), ChangeCheck::Refused(_)));
     }
 
     #[test]

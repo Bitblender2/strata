@@ -1,6 +1,6 @@
 ---
 type: module
-status: in-progress
+status: done
 phase: 7
 layer: AI
 crate: agent

@@ -1,13 +1,13 @@
 use anyhow::{Context as _, Result};
-use db_core::{ConnectionConfig, DriverKind, SshConfig, SslMode, TlsFiles};
+use db_core::{AiAccess, ConnectionConfig, DriverKind, SshConfig, SslMode, TlsFiles};
 use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 
 use crate::Store;
 
 const SELECT_CONNECTIONS: &str = "SELECT id, name, driver, host, port, username, database_name, ssl_mode, \
-     read_only, is_production, ssh_host, ssh_port, ssh_user, ssh_key_path, ssl_ca_path, ssl_cert_path, ssl_key_path \
-     FROM connections";
+     read_only, is_production, ssh_host, ssh_port, ssh_user, ssh_key_path, ssl_ca_path, ssl_cert_path, ssl_key_path, \
+     ai_access FROM connections";
 
 fn from_row(row: &SqliteRow) -> Result<ConnectionConfig> {
     let driver: String = row.try_get("driver")?;
@@ -40,6 +40,7 @@ fn from_row(row: &SqliteRow) -> Result<ConnectionConfig> {
             cert_path: row.try_get("ssl_cert_path")?,
             key_path: row.try_get("ssl_key_path")?,
         },
+        ai_access: AiAccess::parse(&row.try_get::<Option<String>, _>("ai_access")?.unwrap_or_default()),
     })
 }
 
@@ -63,8 +64,8 @@ impl Store {
         sqlx::query(
             "INSERT INTO connections (id, name, driver, host, port, username, database_name, ssl_mode, \
                                       read_only, is_production, ssh_host, ssh_port, ssh_user, ssh_key_path, \
-                                      ssl_ca_path, ssl_cert_path, ssl_key_path) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                                      ssl_ca_path, ssl_cert_path, ssl_key_path, ai_access) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, driver = excluded.driver, \
                 host = excluded.host, port = excluded.port, username = excluded.username, \
                 database_name = excluded.database_name, ssl_mode = excluded.ssl_mode, \
@@ -72,6 +73,7 @@ impl Store {
                 ssh_host = excluded.ssh_host, ssh_port = excluded.ssh_port, ssh_user = excluded.ssh_user, \
                 ssh_key_path = excluded.ssh_key_path, ssl_ca_path = excluded.ssl_ca_path, \
                 ssl_cert_path = excluded.ssl_cert_path, ssl_key_path = excluded.ssl_key_path, \
+                ai_access = excluded.ai_access, \
                 updated_at = CURRENT_TIMESTAMP",
         )
         .bind(&config.id)
@@ -91,6 +93,7 @@ impl Store {
         .bind(&config.tls.ca_path)
         .bind(&config.tls.cert_path)
         .bind(&config.tls.key_path)
+        .bind(config.ai_access.as_str())
         .execute(self.pool())
         .await?;
         Ok(())
@@ -128,6 +131,7 @@ mod tests {
             key_path: Some("/Users/me/.ssh/id_ed25519".into()),
         });
         config.tls.ca_path = Some("/certs/ca.pem".into());
+        config.ai_access = AiAccess::ProposeChanges;
         store.save_connection(&config).await.unwrap();
         assert_eq!(store.get_connection("abc").await.unwrap(), Some(config));
 

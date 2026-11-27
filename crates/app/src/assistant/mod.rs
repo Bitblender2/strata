@@ -1,4 +1,4 @@
-mod agent;
+pub mod agent;
 mod panel;
 mod settings_view;
 

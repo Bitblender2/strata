@@ -4966,6 +4966,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sql_lang",
+ "sqlx",
  "storage",
  "theme",
  "tokio",

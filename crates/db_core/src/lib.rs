@@ -12,7 +12,7 @@ pub use execute::{
 pub use ddl::{ColumnDefinition, SchemaChange, schema_change_sql};
 pub use mutation::{CellValue, Mutation, RowChange, TableRef, build_mutation, sql_literal};
 pub use filter::{Filter, FilterOperator, MySqlDialect, PostgresDialect, SqlDialect, SqliteDialect, WhereClause, dialect, where_clause};
-pub use config::{ConnectionConfig, ConnectionId, DriverKind, SshConfig, SslMode, TlsFiles};
+pub use config::{AiAccess, ConnectionConfig, ConnectionId, DriverKind, SshConfig, SslMode, TlsFiles};
 pub use schema::{
     ColumnInfo, DbObject, ForeignKeyInfo, IndexInfo, ObjectKind, PageRequest, RowPage, ServerActivity, ServerInfo, SortDirection, SortOrder, TriggerInfo,
     TableDetails, order_columns, MAX_CELL_CHARS,
