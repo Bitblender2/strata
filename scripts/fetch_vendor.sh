@@ -49,7 +49,8 @@ shallow_fetch "$VENDOR/git/wgpu" https://github.com/gfx-rs/wgpu cddb2f5d80dc0009
 
 point_at_local() {
   local manifest="$1" url="$2" path="$3"
-  sed -i '' -E "s#git = \"${url}\", rev = \"[0-9a-f]+\"#path = \"${path}\"#" "$manifest"
+  sed -E "s#git = \"${url}\", rev = \"[0-9a-f]+\"#path = \"${path}\"#" "$manifest" > "$manifest.tmp"
+  mv "$manifest.tmp" "$manifest"
 }
 
 ZED_ROOT="$VENDOR/zed/Cargo.toml"

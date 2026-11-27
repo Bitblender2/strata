@@ -39,5 +39,8 @@ tracing-subscriber.workspace = true
 ui.workspace = true
 uuid.workspace = true
 
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
 [dev-dependencies]
 sqlx.workspace = true
