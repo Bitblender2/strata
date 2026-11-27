@@ -1,0 +1,13 @@
+[package]
+name = "ai"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+native-tls.workspace = true
+serde_json.workspace = true
+ureq.workspace = true

@@ -14,7 +14,7 @@ Tick a box when a deliverable is merged and demoed. Update the module's `status`
 | [[Phase 3 - SQL Editor\|3 · SQL Editor]] | 8 | 8 |
 | [[Phase 4 - Editing & Structure\|4 · Editing & Structure]] | 6 | 6 |
 | [[Phase 5 - Power Tools\|5 · Power Tools]] | 7 | 7 |
-| [[Phase 6 - AI Assist\|6 · AI Assist]] | 0 | 7 |
+| [[Phase 6 - AI Assist\|6 · AI Assist]] | 7 | 7 |
 | [[Phase 7 - Agent\|7 · Agent]] | 0 | 6 |
 | [[Phase 8 - Polish & Distribution\|8 · Polish & Distribution]] | 0 | 5 |
 
@@ -89,13 +89,13 @@ Modules: [[SSH Tunnel]], [[SQLite Driver]], [[ER Diagram]], [[Explain Visualizer
 ## Phase 6 — AI Assist
 Modules: [[AI Provider]], [[AI Schema Context]], [[AI Assist]], [[AI Chat Panel]]
 
-- [ ] Provider settings: base URL, API key (Keychain), model — any OpenAI-compatible endpoint
-- [ ] Presets: OpenAI, OpenRouter, Groq, Together, Azure OpenAI, Ollama, LM Studio
-- [ ] Streaming chat completions (SSE) + tool-call support
-- [ ] Schema context builder (relevant tables/columns only, token budget)
-- [ ] Natural language → SQL inserted in editor (never auto-run)
-- [ ] Explain query / fix error / optimize suggestions
-- [ ] Chat side panel per connection
+- [x] Provider settings: base URL, API key (Keychain), model — any OpenAI-compatible endpoint
+- [x] Presets: OpenAI, OpenRouter, Groq, Together, Azure OpenAI, Ollama, LM Studio
+- [x] Streaming chat completions (SSE) + tool-call support
+- [x] Schema context builder (relevant tables/columns only, token budget)
+- [x] Natural language → SQL inserted in editor (never auto-run)
+- [x] Explain query / fix error / optimize suggestions
+- [x] Chat side panel per connection
 
 ## Phase 7 — Agent
 Modules: [[Agent Runtime]], [[Agent Tools]], [[Safety Guard]], [[MCP Integration]]

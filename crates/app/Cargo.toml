@@ -11,6 +11,7 @@ name = "strata"
 path = "src/main.rs"
 
 [dependencies]
+ai.workspace = true
 anyhow.workspace = true
 db_core.workspace = true
 db_mysql.workspace = true

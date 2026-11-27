@@ -4,6 +4,7 @@ gpui::actions!(
         Quit,
         About,
         OpenSettingsFile,
+        OpenAiSettings,
         RevealLogs,
         ToggleSidebar,
         ToggleTheme,

@@ -6,6 +6,7 @@ use crate::actions::NewQueryTab;
 use crate::connection_form::ConnectionForm;
 use crate::history_view::HistoryView;
 use crate::query::QueryTab;
+use crate::assistant::AiSettingsView;
 use crate::diagram::DiagramView;
 use crate::server_view::ServerView;
 use crate::table_view::TableView;
@@ -18,6 +19,7 @@ pub(super) enum TabKind {
     History { view: Entity<HistoryView> },
     Server { key: SharedString, view: Entity<ServerView> },
     Diagram { key: SharedString, view: Entity<DiagramView> },
+    AiSettings { view: Entity<AiSettingsView> },
     ConnectionForm { key: SharedString, title: SharedString, form: Entity<ConnectionForm> },
     Table { key: SharedString, view: Entity<TableView> },
 }
@@ -36,6 +38,7 @@ impl TabItem {
             TabKind::History { .. } => "Query History".into(),
             TabKind::Server { view, .. } => view.read(cx).title(),
             TabKind::Diagram { view, .. } => view.read(cx).title(),
+            TabKind::AiSettings { view } => view.read(cx).title(),
             TabKind::ConnectionForm { title, .. } => title.clone(),
             TabKind::Table { view, .. } => view.read(cx).title(),
         }
@@ -46,6 +49,7 @@ impl TabItem {
             TabKind::Welcome => Some("welcome".into()),
             TabKind::Gallery => Some("gallery".into()),
             TabKind::History { .. } => Some("history".into()),
+            TabKind::AiSettings { .. } => Some("ai-settings".into()),
             TabKind::Query { key, .. }
             | TabKind::ConnectionForm { key, .. }
             | TabKind::Table { key, .. }

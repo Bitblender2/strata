@@ -43,7 +43,7 @@ GPUI/
 │  ├─ db_core/  db_runtime/  db_postgres/  db_mysql/  db_sqlite/  net/
 │  ├─ introspect/  query/  grid/  editor/  sql_lang/
 │  ├─ transfer/  net/  diagram/
-│  ├─ ai/  agent/
+│  ├─ ai/  (agent next)
 └─ context/              # this vault
 ```
 

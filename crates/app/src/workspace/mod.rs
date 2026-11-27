@@ -12,7 +12,7 @@ use theme::ActiveTheme;
 use ui::{TextInputEvent, ToastKind};
 
 use crate::actions::{
-    About, CloseTab, Dismiss, NewConnection, NewQueryTab, NextTab, OpenCommandPalette, OpenGallery, OpenHistory,
+    About, CloseTab, Dismiss, OpenAiSettings, NewConnection, NewQueryTab, NextTab, OpenCommandPalette, OpenGallery, OpenHistory,
     OpenSettingsFile, PreviousTab, Quit, RevealLogs, ToggleSidebar, ToggleTheme,
 };
 use crate::command_palette::{Command, CommandPalette, PaletteEvent};
@@ -420,6 +420,7 @@ impl Workspace {
         match event {
             QueryTabEvent::Toast(kind, message) => self.show_toast(*kind, message.clone(), cx),
             QueryTabEvent::TitleChanged => cx.notify(),
+            QueryTabEvent::OpenAiSettings => self.open_ai_settings(&OpenAiSettings, window, cx),
             QueryTabEvent::HistoryRecorded => {
                 if let Some(history) = &self.history {
                     history.update(cx, |history, cx| history.refresh(cx));
@@ -459,6 +460,17 @@ impl Workspace {
         tab.update(cx, |tab, cx| tab.save_as(name, cx));
     }
 
+    fn open_ai_settings(&mut self, _: &OpenAiSettings, _: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_tab_with_key("ai-settings", cx) {
+            return;
+        }
+        let view = cx.new(crate::assistant::AiSettingsView::new);
+        self._subscriptions.push(cx.subscribe(&view, |this, _, event: &crate::assistant::AiSettingsEvent, cx| match event {
+            crate::assistant::AiSettingsEvent::Toast(kind, message) => this.show_toast(*kind, message.clone(), cx),
+        }));
+        self.open_tab(TabKind::AiSettings { view }, cx);
+    }
+
     fn open_history(&mut self, _: &OpenHistory, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_tab_with_key("history", cx) {
             if let Some(history) = &self.history {
@@ -489,6 +501,7 @@ impl Workspace {
             Command { label: "New Query Tab", shortcut: "⌘T", action: Box::new(NewQueryTab) },
             Command { label: "New Connection", shortcut: "⌘N", action: Box::new(NewConnection) },
             Command { label: "Query History", shortcut: "⌘Y", action: Box::new(OpenHistory) },
+            Command { label: "AI Settings", shortcut: "", action: Box::new(OpenAiSettings) },
             Command { label: "Toggle Sidebar", shortcut: "⌘B", action: Box::new(ToggleSidebar) },
             Command { label: "Toggle Light/Dark Theme", shortcut: "⇧⌘L", action: Box::new(ToggleTheme) },
             Command { label: "Close Tab", shortcut: "⌘W", action: Box::new(CloseTab) },
@@ -612,6 +625,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_query_tab))
             .on_action(cx.listener(Self::open_gallery))
             .on_action(cx.listener(Self::open_history))
+            .on_action(cx.listener(Self::open_ai_settings))
             .on_action(cx.listener(Self::open_command_palette))
             .on_action(cx.listener(Self::about))
             .on_action(cx.listener(Self::close_active_tab))

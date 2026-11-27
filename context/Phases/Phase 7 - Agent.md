@@ -1,7 +1,7 @@
 ---
 type: phase
 phase: 7
-status: planned
+status: next
 tags: [phase]
 ---
 # Phase 7 — Agent

@@ -17,6 +17,7 @@ impl Workspace {
             Some(TabKind::History { view }) => view.into_any_element(),
             Some(TabKind::Server { view, .. }) => view.into_any_element(),
             Some(TabKind::Diagram { view, .. }) => view.into_any_element(),
+            Some(TabKind::AiSettings { view }) => view.into_any_element(),
             None => placeholder("No open tabs", "Press ⌘T for a query tab or ⌘N for a connection.", cx)
                 .into_any_element(),
         }

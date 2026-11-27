@@ -21,10 +21,11 @@ use theme::ActiveTheme;
 use ui::{Button, ButtonVariant, Dropdown, DropdownEvent, ToastKind, dropdown};
 
 use crate::app_state;
+use crate::assistant::{AiPanel, AiPanelEvent, AssistContext};
 use crate::explorer::Explorer;
 use completion::{CompletionNeed, CompletionQuery, SchemaCache, TableEntry, column_key};
 
-actions!(query_tab, [SaveQuery, FormatQuery, CancelQuery, ExplainQuery, ExplainAnalyze]);
+actions!(query_tab, [SaveQuery, FormatQuery, CancelQuery, ExplainQuery, ExplainAnalyze, ToggleAssistant]);
 
 const KEY_CONTEXT: &str = "QueryTab";
 const EDITOR_FRACTION: f32 = 0.42;
@@ -38,6 +39,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-.", CancelQuery, context),
         KeyBinding::new("cmd-e", ExplainQuery, context),
         KeyBinding::new("cmd-shift-e", ExplainAnalyze, context),
+        KeyBinding::new("cmd-k", ToggleAssistant, context),
     ]);
 }
 
@@ -46,6 +48,7 @@ pub enum QueryTabEvent {
     TitleChanged,
     HistoryRecorded,
     SaveAsRequested,
+    OpenAiSettings,
     ConfirmRun { summary: SharedString, all: bool },
 }
 
@@ -106,6 +109,10 @@ pub struct QueryTab {
     transaction: Option<Arc<dyn TransactionSession>>,
     transaction_statements: usize,
     finishing_transaction: bool,
+    ai_panel: Entity<AiPanel>,
+    ai_open: bool,
+    last_error: Option<(String, String)>,
+    last_plan: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -141,7 +148,9 @@ impl QueryTab {
         };
         let connection_dropdown = dropdown(cx, labels, selected, 200.);
 
+        let ai_panel = cx.new(AiPanel::new);
         let subscriptions = vec![
+            cx.subscribe_in(&ai_panel, window, Self::handle_ai_event),
             cx.subscribe_in(&editor, window, Self::handle_editor_event),
             cx.subscribe(&connection_dropdown, |this, _, event: &DropdownEvent, cx| {
                 let DropdownEvent::Changed(index) = event;
@@ -177,6 +186,10 @@ impl QueryTab {
             transaction: None,
             transaction_statements: 0,
             finishing_transaction: false,
+            ai_panel,
+            ai_open: false,
+            last_error: None,
+            last_plan: None,
             _subscriptions: subscriptions,
         };
         if let Some(id) = connection_id {
@@ -205,6 +218,105 @@ impl QueryTab {
 
     fn session(&self, cx: &App) -> Option<Arc<dyn DatabaseSession>> {
         self.explorer.read(cx).session(self.connection_id.as_ref()?)
+    }
+
+    fn handle_ai_event(&mut self, _: &Entity<AiPanel>, event: &AiPanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            AiPanelEvent::Insert(sql) => {
+                let text = format!("{}\n", sql.trim_end());
+                self.editor.update(cx, |editor, cx| editor.insert(&text, cx));
+                Self::focus_handle_of(&self.editor, window, cx);
+            }
+            AiPanelEvent::Replace(sql) => {
+                let text = sql.trim_end().to_string();
+                self.editor.update(cx, |editor, cx| editor.replace_all(text, cx));
+                Self::focus_handle_of(&self.editor, window, cx);
+            }
+            AiPanelEvent::Toast(kind, message) => cx.emit(QueryTabEvent::Toast(*kind, message.clone())),
+            AiPanelEvent::OpenSettings => cx.emit(QueryTabEvent::OpenAiSettings),
+            AiPanelEvent::QuickAction(action) => self.run_ai(*action, window, cx),
+        }
+    }
+
+    fn focus_handle_of<V: Focusable>(entity: &Entity<V>, window: &mut Window, cx: &mut App) {
+        let focus = entity.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    fn focus_ai_input(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.ai_panel.read(cx).input_focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    fn assist_context(&self, cx: &App) -> Option<AssistContext> {
+        let session = self.session(cx)?;
+        let database = self.database.clone().or_else(|| self.config(cx).and_then(|config| config.database));
+        Some(AssistContext {
+            dialect: crate::assistant::dialect_label(session.driver()),
+            session,
+            database,
+        })
+    }
+
+    fn current_statement(&self, cx: &App) -> String {
+        self.statements_to_run(false, cx).into_iter().next().map(|(_, sql)| sql).unwrap_or_default()
+    }
+
+    fn run_ai(&mut self, action: crate::assistant::panel_action::QuickAction, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::assistant::panel_action::QuickAction;
+        self.ai_open = true;
+        let Some(context) = self.assist_context(cx) else {
+            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Connect to a database first so the AI can see its schema".into()));
+            cx.notify();
+            return;
+        };
+        let statement = self.current_statement(cx);
+        let editor_text = self.editor.read(cx).text().to_string();
+        let task = match action {
+            QuickAction::Ask | QuickAction::WriteSql => {
+                let Some(question) = self.ai_panel.update(cx, |panel, cx| panel.take_question(cx)) else {
+                    self.focus_ai_input(window, cx);
+                    cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Type what you need in the AI box first".into()));
+                    cx.notify();
+                    return;
+                };
+                if action == QuickAction::Ask { ai::AssistTask::Chat(question) } else { ai::AssistTask::GenerateSql(question) }
+            }
+            QuickAction::Explain if statement.trim().is_empty() => {
+                cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Put the cursor in a statement to explain".into()));
+                return;
+            }
+            QuickAction::Explain => ai::AssistTask::Explain(statement.clone()),
+            QuickAction::Fix => match self.last_error.clone() {
+                Some((sql, error)) => ai::AssistTask::Fix { sql, error },
+                None => {
+                    cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Run a query first: Fix uses the last error".into()));
+                    return;
+                }
+            },
+            QuickAction::Optimize if statement.trim().is_empty() => {
+                cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Put the cursor in a statement to optimize".into()));
+                return;
+            }
+            QuickAction::Optimize => ai::AssistTask::Optimize {
+                sql: statement.clone(),
+                plan: self.last_plan.clone(),
+            },
+        };
+        self.ai_panel.update(cx, |panel, cx| panel.ask(task, context, editor_text, cx));
+        cx.notify();
+    }
+
+    fn toggle_assistant(&mut self, _: &ToggleAssistant, window: &mut Window, cx: &mut Context<Self>) {
+        let input_focused = self.ai_panel.read(cx).input_focused(window, cx);
+        if self.ai_open && input_focused {
+            self.ai_open = false;
+            Self::focus_handle_of(&self.editor, window, cx);
+        } else {
+            self.ai_open = true;
+            self.focus_ai_input(window, cx);
+        }
+        cx.notify();
     }
 
     fn abandon_transaction(&mut self, cx: &mut Context<Self>) {
@@ -662,6 +774,16 @@ impl QueryTab {
                             DriverKind::Sqlite => plan::parse_sqlite(&rows),
                         };
                         let title = if analyze { "Plan (analyzed)" } else { "Plan" };
+                        this.last_plan = parsed.as_ref().map(|root| {
+                            root.flatten()
+                                .iter()
+                                .map(|(depth, node)| {
+                                    let details = node.details.iter().map(|(key, value)| format!("{key}: {value}")).collect::<Vec<_>>().join("; ");
+                                    format!("{}{} cost={:?} rows={:?} {details}", "  ".repeat(*depth), node.label, node.cost, node.rows)
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        });
                         this.results = vec![match parsed {
                             Some(root) => ResultTab {
                                 title: title.into(),
@@ -775,6 +897,7 @@ impl QueryTab {
                     });
                 }
                 Err(error) => {
+                    self.last_error = Some((result.sql.clone(), error.message.clone()));
                     history.push((result.sql.clone(), duration_ms, None, Some(error.message.clone())));
                     let editor_line = starts.get(result.index).map(|start| {
                         let first_line = self.editor.read(cx).line_for_offset(*start);
@@ -943,6 +1066,12 @@ impl QueryTab {
                     .flex()
                     .gap_2()
                     .child(
+                        Button::new("query-ai", "✦ AI")
+                            .variant(if self.ai_open { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .shortcut("⌘K")
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_assistant(&ToggleAssistant, window, cx))),
+                    )
+                    .child(
                         Button::new("query-explain", "Explain")
                             .variant(ButtonVariant::Ghost)
                             .shortcut("⌘E")
@@ -1076,7 +1205,17 @@ impl QueryTab {
                     )))
                 })
                 .into_any_element(),
-            ResultBody::Plan { root, analyzed } => render_plan(root, *analyzed, cx),
+            ResultBody::Plan { root, analyzed } => div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(div().flex().px_3().pt_2().child(
+                    Button::new("plan-ask-ai", "Ask AI to optimize").on_click(cx.listener(|this, _, window, cx| {
+                        this.run_ai(crate::assistant::panel_action::QuickAction::Optimize, window, cx)
+                    })),
+                ))
+                .child(div().flex_1().min_h_0().child(render_plan(root, *analyzed, cx)))
+                .into_any_element(),
             ResultBody::Message { text, color } => {
                 let tone: Hsla = match color {
                     MessageTone::Neutral => colors.text_muted,
@@ -1092,6 +1231,11 @@ impl QueryTab {
                     .flex_col()
                     .gap_2()
                     .child(div().text_sm().text_color(tone).child(text.clone()))
+                    .when(matches!(color, MessageTone::Error) && self.last_error.is_some(), |message| {
+                        message.child(div().child(Button::new("error-fix-ai", "Fix with AI").variant(ButtonVariant::Primary).on_click(cx.listener(
+                            |this, _, window, cx| this.run_ai(crate::assistant::panel_action::QuickAction::Fix, window, cx),
+                        ))))
+                    })
                     .when(!current.sql.is_empty(), |message| {
                         message.child(
                             div()
@@ -1222,19 +1366,34 @@ impl Render for QueryTab {
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &ExplainQuery, _, cx| this.explain(false, cx)))
             .on_action(cx.listener(|this, _: &ExplainAnalyze, _, cx| this.explain(true, cx)))
+            .on_action(cx.listener(Self::toggle_assistant))
             .flex()
             .flex_col()
             .size_full()
             .child(self.render_toolbar(cx))
             .child(
                 div()
-                    .h(px(editor_height))
-                    .flex_none()
-                    .border_b_1()
-                    .border_color(colors.border)
-                    .child(self.editor.clone()),
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .h(px(editor_height))
+                                    .flex_none()
+                                    .border_b_1()
+                                    .border_color(colors.border)
+                                    .child(self.editor.clone()),
+                            )
+                            .child(div().flex_1().min_h_0().child(self.render_results(cx))),
+                    )
+                    .when(self.ai_open, |row| row.child(div().w(px(400.)).flex_none().h_full().child(self.ai_panel.clone()))),
             )
-            .child(div().flex_1().min_h_0().child(self.render_results(cx)))
             .child(
                 div()
                     .px_3()

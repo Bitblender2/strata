@@ -19,15 +19,17 @@ We speak one wire format: **OpenAI Chat Completions** (`POST {base_url}/chat/com
 
 Check base URLs against each provider's docs before shipping; they change.
 
-## Provider config (stored in [[Settings]]; key in [[Secrets (Keychain)]])
+## Provider config (stored in [[Settings]] under `[ai]`; key in the Keychain as `Strata / ai:api-key`)
 ```toml
-[[ai.providers]]
-id = "openrouter"
+[ai]
+provider = "openrouter"
 base_url = "https://openrouter.ai/api/v1"
 model = "..."
-extra_headers = { "HTTP-Referer" = "strata" }
-supports_tools = true
+temperature = 0.2
+azure_api_version = "2024-10-21"
+max_context_chars = 12000
 ```
+Set it from **AI Settings** (Strata menu or command palette): preset, base URL, model (Load models), API key, Test.
 
 ## Capability flags
 Not every compatible server supports tool calls or streaming. [[AI Provider]] probes and stores `supports_tools` / `supports_stream`; the [[Agent Runtime]] requires tools.

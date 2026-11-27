@@ -4,6 +4,12 @@ tags: [log]
 ---
 # Changelog
 
+## 2026-11-28 (Phase 6 complete)
+- New `ai` crate (OpenAI-compatible streaming client, presets, schema context, prompts).
+- AI Settings tab; AI panel in query tabs with chat, Write SQL, Explain, Fix error, Optimize; Fix with AI on errors; Ask AI to optimize on plans.
+- API key in the Keychain; settings in `[ai]`; only schema names are sent.
+- 81 tests pass (includes a live provider test); no warnings.
+
 ## 2026-11-28 (Phase 5 complete)
 - SSH tunnels (system ssh) and SSL certificate verification; SQLite driver; server monitor with cancel/terminate; users, roles and grants; EXPLAIN / EXPLAIN ANALYZE plan view; ER diagrams with SVG export; CSV/JSON import, CSV/JSON/SQL/TSV export; backup and restore via the database client tools. See [[ADR-008 System ssh and client tools]].
 - 69 tests pass (live Postgres/MySQL, real SQLite file, real pg_dump); no warnings.

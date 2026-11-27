@@ -1,6 +1,7 @@
 mod actions;
 mod app_state;
 mod appearance;
+mod assistant;
 mod backup;
 mod command_palette;
 mod connection_form;
