@@ -1,4 +1,8 @@
-# Strata
+<p align="center">
+  <img src="assets/brand/strata-icon-256.png" width="128" height="128" alt="Strata logo">
+</p>
+
+<h1 align="center">Strata</h1>
 
 A fast, native database manager for PostgreSQL and MySQL, written in Rust with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the GPU-accelerated UI framework behind the Zed editor.
 
@@ -69,6 +73,8 @@ cd strata
 ./scripts/fetch_vendor.sh
 cargo run -p strata
 ```
+
+To get a `Strata.app` with its icon (in `target/bundle/`), run `./scripts/bundle_macos.sh` (add `--debug` for a faster, unoptimized build). The icons are generated from `assets/brand/*.svg` by `./scripts/build_icons.sh`.
 
 - `scripts/fetch_vendor.sh` downloads one pinned commit of GPUI and its dependencies into `vendor/` (about 56 MB). Only the folders GPUI needs are fetched.
 - The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it automatically on the first build.

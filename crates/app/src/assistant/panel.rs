@@ -850,7 +850,7 @@ impl Render for AiPanel {
                         div()
                             .flex()
                             .flex_col()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(colors.text).child(super::ASSISTANT_NAME))
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(colors.accent).child(format!("✦ {}", super::ASSISTANT_NAME)))
                             .child(div().text_xs().text_color(colors.text_faint).child(provider_label)),
                     )
                     .child(

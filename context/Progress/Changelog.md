@@ -4,6 +4,10 @@ tags: [log]
 ---
 # Changelog
 
+## 2026-11-28 (logo and app icon)
+- Strata logo (flowing layers) and app icon; `Strata.icns`, PNGs and a transparent mark generated from SVG by `scripts/build_icons.sh`. See [[Brand]].
+- Logo on the welcome screen and in the title bar; `scripts/bundle_macos.sh` builds `Strata.app` with the icon.
+
 ## 2026-11-28 (Ciel formats replies)
 - Ciel's replies are rendered as Markdown: headings, paragraphs, **bold** / *italic* / `code` / strikethrough / links, bullet and numbered lists (nested), quotes, rules and tables; SQL code blocks keep Insert / Replace / Copy. Parser in `assistant/markdown.rs` (tested; leaves `snake_case` and `2 * 3` alone).
 - System prompt asks for short paragraphs and lists.

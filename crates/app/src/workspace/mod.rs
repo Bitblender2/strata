@@ -596,9 +596,11 @@ impl Workspace {
             .bg(colors.panel)
             .border_b_1()
             .border_color(colors.border_subtle)
+            .gap_2()
             .text_sm()
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(colors.text_muted)
+            .child(gpui::img(crate::brand::mark()).w(px(18.)).h(px(16.)))
             .child("Strata")
     }
 }

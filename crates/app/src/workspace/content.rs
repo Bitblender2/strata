@@ -42,6 +42,7 @@ impl Workspace {
                     .flex_col()
                     .items_center()
                     .gap_1()
+                    .child(gpui::img(crate::brand::icon()).size(px(96.)))
                     .child(
                         div()
                             .text_size(px(34.))

@@ -12,6 +12,7 @@ tags: [hub]
 - [[Tech Stack]]: libraries and why we picked them
 - [[Conventions]]: code, naming, git, notes
 - [[Local Environment]]: databases on this machine
+- [[Brand]]: logo, icons and app bundle
 
 ## Plan
 - [[Roadmap]]: phases 0–8
