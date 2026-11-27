@@ -18,7 +18,7 @@ use settings::AppSettings;
 use sql_lang::{Statement, StatementKind};
 use storage::{NewHistoryEntry, SavedQuery};
 use theme::ActiveTheme;
-use ui::{Button, ButtonVariant, Dropdown, DropdownEvent, ToastKind, dropdown};
+use ui::{Button, ButtonVariant, Dropdown, DropdownEvent, ResizeHandle, ToastKind, dropdown};
 
 use crate::app_state;
 use crate::assistant::{AiPanel, AiPanelEvent, AssistContext};
@@ -30,6 +30,11 @@ actions!(query_tab, [SaveQuery, FormatQuery, CancelQuery, ExplainQuery, ExplainA
 const KEY_CONTEXT: &str = "QueryTab";
 const EDITOR_FRACTION: f32 = 0.42;
 const DEFAULT_DATABASE_LABEL: &str = "(default database)";
+const AI_PANEL_WIDTH_KEY: &str = "ai.panel_width";
+const AI_PANEL_DEFAULT_WIDTH: f32 = 400.;
+const AI_PANEL_MIN_WIDTH: f32 = 300.;
+const AI_PANEL_COLLAPSE_WIDTH: f32 = 200.;
+const AI_PANEL_MAX_SHARE: f32 = 0.75;
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
@@ -113,6 +118,8 @@ pub struct QueryTab {
     finishing_transaction: bool,
     ai_panel: Entity<AiPanel>,
     ai_open: bool,
+    ai_width: f32,
+    resizing_ai: bool,
     last_error: Option<(String, String)>,
     last_plan: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -201,6 +208,11 @@ impl QueryTab {
             finishing_transaction: false,
             ai_panel,
             ai_open: false,
+            ai_width: app_state::load_value(cx, AI_PANEL_WIDTH_KEY)
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|width| *width >= AI_PANEL_MIN_WIDTH)
+                .unwrap_or(AI_PANEL_DEFAULT_WIDTH),
+            resizing_ai: false,
             last_error: None,
             last_plan: None,
             _subscriptions: subscriptions,
@@ -331,6 +343,43 @@ impl QueryTab {
             return;
         }
         self.ai_panel.update(cx, |panel, cx| panel.ask(task, context, editor_text, cx));
+        cx.notify();
+    }
+
+    fn start_ai_resize(&mut self, event: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
+        if event.click_count >= 2 {
+            self.ai_width = AI_PANEL_DEFAULT_WIDTH;
+            self.resizing_ai = false;
+            app_state::save_value(cx, AI_PANEL_WIDTH_KEY, format!("{AI_PANEL_DEFAULT_WIDTH:.0}"));
+        } else {
+            self.resizing_ai = true;
+        }
+        cx.notify();
+    }
+
+    fn resize_ai(&mut self, event: &gpui::MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.resizing_ai {
+            return;
+        }
+        if !event.dragging() {
+            self.finish_ai_resize(cx);
+            return;
+        }
+        let viewport = f32::from(window.viewport_size().width);
+        let width = viewport - f32::from(event.position.x);
+        self.ai_width = width.clamp(AI_PANEL_COLLAPSE_WIDTH - 40., viewport * AI_PANEL_MAX_SHARE);
+        cx.notify();
+    }
+
+    fn finish_ai_resize(&mut self, cx: &mut Context<Self>) {
+        self.resizing_ai = false;
+        if self.ai_width < AI_PANEL_COLLAPSE_WIDTH {
+            self.ai_open = false;
+            self.ai_width = AI_PANEL_MIN_WIDTH.max(self.ai_width);
+        } else {
+            self.ai_width = self.ai_width.max(AI_PANEL_MIN_WIDTH);
+            app_state::save_value(cx, AI_PANEL_WIDTH_KEY, format!("{:.0}", self.ai_width));
+        }
         cx.notify();
     }
 
@@ -1431,6 +1480,16 @@ impl Render for QueryTab {
             .on_action(cx.listener(|this, _: &ExplainQuery, _, cx| this.explain(false, cx)))
             .on_action(cx.listener(|this, _: &ExplainAnalyze, _, cx| this.explain(true, cx)))
             .on_action(cx.listener(Self::toggle_assistant))
+            .on_mouse_move(cx.listener(Self::resize_ai))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.resizing_ai {
+                        this.finish_ai_resize(cx);
+                    }
+                }),
+            )
+            .when(self.resizing_ai, |root| root.cursor(gpui::CursorStyle::ResizeLeftRight))
             .flex()
             .flex_col()
             .size_full()
@@ -1458,8 +1517,13 @@ impl Render for QueryTab {
                     )
                     .when(self.ai_open, |row| {
                         row.child(
+                            ResizeHandle::new("ai-panel-resize")
+                                .active(self.resizing_ai)
+                                .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| this.start_ai_resize(event, cx))),
+                        )
+                        .child(
                             div()
-                                .w(px(400.))
+                                .w(px(self.ai_width))
                                 .flex_none()
                                 .h_full()
                                 .flex()
