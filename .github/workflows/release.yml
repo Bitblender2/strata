@@ -1,0 +1,152 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build, for example v0.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  macos:
+    name: macOS (universal)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Check the tag matches the version
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          test "v$VERSION" = "$TAG" || { echo "Tag $TAG does not match Cargo version $VERSION"; exit 1; }
+      - name: Fetch pinned GPUI
+        run: ./scripts/fetch_vendor.sh
+      - name: Install Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build both architectures
+        run: |
+          cargo build --release -p strata --target aarch64-apple-darwin
+          cargo build --release -p strata --target x86_64-apple-darwin
+          mkdir -p target/universal
+          lipo -create -output target/universal/strata \
+            target/aarch64-apple-darwin/release/strata target/x86_64-apple-darwin/release/strata
+      - name: Bundle Strata.app
+        run: ./scripts/bundle_macos.sh --binary target/universal/strata
+      - name: Sign with Developer ID (when secrets are set)
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        if: env.APPLE_CERTIFICATE != ''
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN"
+          codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" target/bundle/Strata.app
+      - name: Build the disk image
+        run: |
+          mkdir -p target/dmg
+          cp -R target/bundle/Strata.app target/dmg/
+          ln -s /Applications target/dmg/Applications
+          hdiutil create -volname "Strata" -srcfolder target/dmg -ov -format UDZO "Strata-${TAG}-macos-universal.dmg"
+      - name: Notarize (when secrets are set)
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        if: env.APPLE_ID != ''
+        run: |
+          xcrun notarytool submit "Strata-${TAG}-macos-universal.dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple "Strata-${TAG}-macos-universal.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: Strata-*.dmg
+
+  linux:
+    name: Linux (x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libzstd-dev
+      - name: Fetch pinned GPUI
+        run: ./scripts/fetch_vendor.sh
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release -p strata
+      - name: Package
+        run: |
+          DIR="strata-${TAG}-linux-x86_64"
+          mkdir -p "$DIR"
+          cp target/release/strata README.md LICENSE-MIT LICENSE-APACHE "$DIR/"
+          cp assets/brand/strata-icon-256.png "$DIR/strata.png"
+          printf '%s\n' "[Desktop Entry]" "Name=Strata" "Comment=Database manager for PostgreSQL, MySQL and SQLite" \
+            "Exec=strata" "Icon=strata" "Type=Application" "Categories=Development;Database;" > "$DIR/strata.desktop"
+          tar -czf "$DIR.tar.gz" "$DIR"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: strata-*.tar.gz
+
+  windows:
+    name: Windows (x86_64)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Fetch pinned GPUI
+        shell: bash
+        run: ./scripts/fetch_vendor.sh
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release -p strata
+      - name: Package
+        shell: pwsh
+        run: |
+          $dir = "strata-$env:TAG-windows-x86_64"
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          Copy-Item target/release/strata.exe, README.md, LICENSE-MIT, LICENSE-APACHE -Destination $dir
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: strata-*.zip
+
+  publish:
+    name: Publish release
+    needs: [macos, linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Strata ${{ env.TAG }}
+          generate_release_notes: true
+          files: dist/*

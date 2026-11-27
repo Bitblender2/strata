@@ -4,18 +4,31 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROFILE="release"
 CARGO_FLAGS=(--release)
-if [ "${1:-}" = "--debug" ]; then
-  PROFILE="debug"
-  CARGO_FLAGS=()
-fi
+BINARY=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --debug)
+      PROFILE="debug"
+      CARGO_FLAGS=()
+      ;;
+    --binary)
+      BINARY="$2"
+      shift
+      ;;
+  esac
+  shift
+done
 
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
-cargo build -p strata ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} --manifest-path "$ROOT/Cargo.toml"
+if [ -z "$BINARY" ]; then
+  cargo build -p strata ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} --manifest-path "$ROOT/Cargo.toml"
+  BINARY="$ROOT/target/$PROFILE/strata"
+fi
 
 APP="$ROOT/target/bundle/Strata.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$ROOT/target/$PROFILE/strata" "$APP/Contents/MacOS/strata"
+cp "$BINARY" "$APP/Contents/MacOS/strata"
 cp "$ROOT/assets/brand/Strata.icns" "$APP/Contents/Resources/Strata.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST

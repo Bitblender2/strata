@@ -16,6 +16,7 @@ mod mcp;
 mod menus;
 mod query;
 mod server_view;
+mod shortcuts_view;
 mod table_view;
 mod workspace;
 
@@ -45,19 +46,26 @@ fn main() {
         }
         settings::init(cx, appearance::apply);
         appearance::apply(cx);
-        ui::init(cx);
-        connection_form::bind_keys(cx);
-        grid::bind_keys(cx);
-        editor::bind_keys(cx);
-        query::bind_keys(cx);
-        table_view::bind_keys(cx);
-        command_palette::bind_keys(cx);
-        keymap::init(cx);
+        rebind_all(cx);
+        for problem in keymap::load_user_keymap(cx) {
+            tracing::warn!("{problem}");
+        }
         menus::init(cx);
         register_global_actions(cx);
         open_main_window(cx);
         cx.activate(true);
     });
+}
+
+pub fn rebind_all(cx: &mut App) {
+    ui::init(cx);
+    connection_form::bind_keys(cx);
+    grid::bind_keys(cx);
+    editor::bind_keys(cx);
+    query::bind_keys(cx);
+    table_view::bind_keys(cx);
+    command_palette::bind_keys(cx);
+    keymap::init(cx);
 }
 
 fn register_global_actions(cx: &mut App) {

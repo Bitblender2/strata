@@ -12,7 +12,7 @@ use theme::ActiveTheme;
 use ui::{TextInputEvent, ToastKind};
 
 use crate::actions::{
-    About, CloseTab, Dismiss, OpenAiSettings, NewConnection, NewQueryTab, NextTab, OpenCommandPalette, OpenGallery, OpenHistory,
+    About, CloseTab, Dismiss, OpenAiSettings, NewConnection, NewQueryTab, NextTab, OpenCommandPalette, OpenGallery, OpenHistory, OpenShortcuts,
     OpenSettingsFile, PreviousTab, Quit, RevealLogs, ToggleSidebar, ToggleTheme,
 };
 use crate::command_palette::{Command, CommandPalette, PaletteEvent};
@@ -471,6 +471,17 @@ impl Workspace {
         self.open_tab(TabKind::AiSettings { view }, cx);
     }
 
+    fn open_shortcuts(&mut self, _: &OpenShortcuts, _: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_tab_with_key("shortcuts", cx) {
+            return;
+        }
+        let view = cx.new(crate::shortcuts_view::ShortcutsView::new);
+        self._subscriptions.push(cx.subscribe(&view, |this, _, event: &crate::shortcuts_view::ShortcutsEvent, cx| match event {
+            crate::shortcuts_view::ShortcutsEvent::Toast(kind, message) => this.show_toast(*kind, message.clone(), cx),
+        }));
+        self.open_tab(TabKind::Shortcuts { view }, cx);
+    }
+
     fn open_history(&mut self, _: &OpenHistory, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_tab_with_key("history", cx) {
             if let Some(history) = &self.history {
@@ -502,6 +513,7 @@ impl Workspace {
             Command { label: "New Connection", shortcut: "⌘N", action: Box::new(NewConnection) },
             Command { label: "Query History", shortcut: "⌘Y", action: Box::new(OpenHistory) },
             Command { label: "AI Settings (Ciel)", shortcut: "", action: Box::new(OpenAiSettings) },
+            Command { label: "Keyboard Shortcuts", shortcut: "⇧⌘/", action: Box::new(OpenShortcuts) },
             Command { label: "Toggle Sidebar", shortcut: "⌘B", action: Box::new(ToggleSidebar) },
             Command { label: "Toggle Light/Dark Theme", shortcut: "⇧⌘L", action: Box::new(ToggleTheme) },
             Command { label: "Close Tab", shortcut: "⌘W", action: Box::new(CloseTab) },
@@ -628,6 +640,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_gallery))
             .on_action(cx.listener(Self::open_history))
             .on_action(cx.listener(Self::open_ai_settings))
+            .on_action(cx.listener(Self::open_shortcuts))
             .on_action(cx.listener(Self::open_command_palette))
             .on_action(cx.listener(Self::about))
             .on_action(cx.listener(Self::close_active_tab))

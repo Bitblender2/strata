@@ -33,6 +33,10 @@ pub fn settings_file() -> PathBuf {
     config_dir().join("settings.toml")
 }
 
+pub fn keymap_file() -> PathBuf {
+    config_dir().join("keymap.toml")
+}
+
 pub fn database_file() -> PathBuf {
     config_dir().join("strata.db")
 }

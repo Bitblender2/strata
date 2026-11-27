@@ -13,6 +13,7 @@ gpui::actions!(
         OpenGallery,
         OpenHistory,
         OpenCommandPalette,
+        OpenShortcuts,
         CloseTab,
         NextTab,
         PreviousTab,

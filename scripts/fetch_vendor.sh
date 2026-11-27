@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VENDOR="$ROOT/vendor"
@@ -21,6 +22,7 @@ shallow_fetch() {
   echo "fetch   $(basename "$dir") @ ${rev:0:8}"
   mkdir -p "$dir"
   git -C "$dir" init -q
+  git -C "$dir" config core.longpaths true
   git -C "$dir" remote remove origin 2>/dev/null || true
   git -C "$dir" remote add origin "$url"
   if [ "$#" -gt 0 ]; then
