@@ -4,6 +4,10 @@ tags: [log]
 ---
 # Changelog
 
+## 2026-11-28 (Phase 5 complete)
+- SSH tunnels (system ssh) and SSL certificate verification; SQLite driver; server monitor with cancel/terminate; users, roles and grants; EXPLAIN / EXPLAIN ANALYZE plan view; ER diagrams with SVG export; CSV/JSON import, CSV/JSON/SQL/TSV export; backup and restore via the database client tools. See [[ADR-008 System ssh and client tools]].
+- 69 tests pass (live Postgres/MySQL, real SQLite file, real pg_dump); no warnings.
+
 ## 2026-11-28 (Phase 4 complete)
 - [[Inline Editing]]: pending-changes buffer, review dialog with generated SQL, all-or-nothing apply, insert / duplicate / delete rows, NULL and DEFAULT.
 - [[Structure Editor]]: add / edit / drop columns, add / drop indexes with live DDL preview; Triggers and DDL tabs.

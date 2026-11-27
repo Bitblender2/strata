@@ -1,5 +1,6 @@
 mod editing;
 mod structure;
+mod transfer_ui;
 
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ use ui::{Button, ButtonVariant, Dropdown, TextInput, TextInputEvent, ToastKind, 
 use crate::explorer::TableTarget;
 use editing::{PendingChanges, Review};
 use structure::SchemaFormState;
+use transfer_ui::TransferDialog;
 
 actions!(table_view, [ReviewChanges]);
 
@@ -91,6 +93,7 @@ pub struct TableView {
     review: Option<Review>,
     schema_form: Option<SchemaFormState>,
     ddl: Option<Load<String>>,
+    transfer_dialog: Option<TransferDialog>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -155,6 +158,7 @@ impl TableView {
             review: None,
             schema_form: None,
             ddl: None,
+            transfer_dialog: None,
             _subscriptions: vec![grid_subscription, search_subscription],
         };
         view.load_details(cx);
@@ -748,8 +752,18 @@ impl TableView {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(
+                        Button::new("table-export", "Export…")
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_export(cx))),
+                    )
                     .when(blocker.is_none(), |bar| {
                         bar.child(
+                            Button::new("table-import", "Import…")
+                                .variant(ButtonVariant::Ghost)
+                                .on_click(cx.listener(|this, _, _, cx| this.start_import(cx))),
+                        )
+                        .child(
                             Button::new("table-add-row", "+ Row")
                                 .variant(ButtonVariant::Ghost)
                                 .on_click(cx.listener(|this, _, _, cx| this.add_row(cx))),
@@ -984,6 +998,7 @@ impl Render for TableView {
             .child(content)
             .children(self.render_review(cx))
             .children(self.render_schema_form(cx))
+            .children(self.render_transfer_dialog(cx))
     }
 }
 

@@ -13,7 +13,7 @@ Tick a box when a deliverable is merged and demoed. Update the module's `status`
 | [[Phase 2 - Data Browser\|2 · Data Browser]] | 7 | 7 |
 | [[Phase 3 - SQL Editor\|3 · SQL Editor]] | 8 | 8 |
 | [[Phase 4 - Editing & Structure\|4 · Editing & Structure]] | 6 | 6 |
-| [[Phase 5 - Power Tools\|5 · Power Tools]] | 0 | 7 |
+| [[Phase 5 - Power Tools\|5 · Power Tools]] | 7 | 7 |
 | [[Phase 6 - AI Assist\|6 · AI Assist]] | 0 | 7 |
 | [[Phase 7 - Agent\|7 · Agent]] | 0 | 6 |
 | [[Phase 8 - Polish & Distribution\|8 · Polish & Distribution]] | 0 | 5 |
@@ -78,13 +78,13 @@ Modules: [[Inline Editing]], [[Structure Editor]], [[FK Navigation]], [[Transact
 ## Phase 5 — Power Tools
 Modules: [[SSH Tunnel]], [[SQLite Driver]], [[ER Diagram]], [[Explain Visualizer]], [[Server Monitor]], [[Users & Roles]], [[Backup & Restore]]
 
-- [ ] SSH tunnel + SSL certs per connection
-- [ ] SQLite driver
-- [ ] ER diagram of a schema (auto layout, export PNG/SVG)
-- [ ] EXPLAIN / EXPLAIN ANALYZE visualizer
-- [ ] Server monitor: sessions, running queries, locks, kill query
-- [ ] Users & roles / grants viewer
-- [ ] Import CSV/JSON into table; export table/query; dump & restore (pg_dump / mysqldump)
+- [x] SSH tunnel + SSL certs per connection
+- [x] SQLite driver
+- [x] ER diagram of a schema (auto layout, export SVG; PNG later)
+- [x] EXPLAIN / EXPLAIN ANALYZE visualizer
+- [x] Server monitor: sessions, running queries, locks, kill query
+- [x] Users & roles / grants viewer
+- [x] Import CSV/JSON into table; export table/query; dump & restore (pg_dump / mysqldump)
 
 ## Phase 6 — AI Assist
 Modules: [[AI Provider]], [[AI Schema Context]], [[AI Assist]], [[AI Chat Panel]]

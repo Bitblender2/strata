@@ -40,7 +40,7 @@ GPUI/
 ├─ crates/
 │  ├─ app/               # binary: shell, explorer, tabs, palette
 │  ├─ ui/  theme/  paths/  settings/  storage/  secrets/
-│  ├─ db_core/  db_runtime/  db_postgres/  db_mysql/  db_sqlite/
+│  ├─ db_core/  db_runtime/  db_postgres/  db_mysql/  db_sqlite/  net/
 │  ├─ introspect/  query/  grid/  editor/  sql_lang/
 │  ├─ transfer/  net/  diagram/
 │  ├─ ai/  agent/

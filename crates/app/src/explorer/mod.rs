@@ -52,6 +52,8 @@ pub struct NewQueryRequest {
 pub enum ExplorerEvent {
     NewQuery(NewQueryRequest),
     OpenServer { connection_id: ConnectionId, roles: bool },
+    OpenDiagram { connection_id: ConnectionId, database: String, schema: String },
+    Backup { connection_id: ConnectionId, database: String, restore: bool },
     NewConnection,
     EditConnection(ConnectionConfig),
     DeleteConnection(ConnectionConfig),
@@ -639,6 +641,57 @@ impl Explorer {
             }
             _ => {
                 let refresh_node = node.clone();
+                let has_schemas = self.session_for(&node).is_some_and(|session| session.driver().has_schemas());
+                let diagram_target = match &node.kind {
+                    NodeKind::Schema { database, schema } => Some((database.clone(), schema.clone())),
+                    NodeKind::Database { database } if !has_schemas => Some((database.clone(), database.clone())),
+                    _ => None,
+                };
+                if let NodeKind::Database { database } = &node.kind {
+                    let file_based = self
+                        .connections
+                        .iter()
+                        .find(|config| config.id == node.connection_id)
+                        .is_some_and(|config| config.driver.is_file_based());
+                    let backup_id = node.connection_id.clone();
+                    let backup_database = database.clone();
+                    context_menu = context_menu.entry(ContextMenuEntry::item(
+                        "Back Up Database…",
+                        cx.listener(move |this, _, _, cx| {
+                            close(this, cx);
+                            cx.emit(ExplorerEvent::Backup { connection_id: backup_id.clone(), database: backup_database.clone(), restore: false });
+                        }),
+                    ));
+                    if !file_based {
+                        let restore_id = node.connection_id.clone();
+                        let restore_database = database.clone();
+                        context_menu = context_menu.entry(
+                            ContextMenuEntry::item(
+                                "Restore into Database…",
+                                cx.listener(move |this, _, _, cx| {
+                                    close(this, cx);
+                                    cx.emit(ExplorerEvent::Backup { connection_id: restore_id.clone(), database: restore_database.clone(), restore: true });
+                                }),
+                            )
+                            .destructive(),
+                        );
+                    }
+                    context_menu = context_menu.entry(ContextMenuEntry::Separator);
+                }
+                if let Some((database, schema)) = diagram_target {
+                    let connection_id = node.connection_id.clone();
+                    context_menu = context_menu.entry(ContextMenuEntry::item(
+                        "ER Diagram",
+                        cx.listener(move |this, _, _, cx| {
+                            close(this, cx);
+                            cx.emit(ExplorerEvent::OpenDiagram {
+                                connection_id: connection_id.clone(),
+                                database: database.clone(),
+                                schema: schema.clone(),
+                            });
+                        }),
+                    ));
+                }
                 context_menu = context_menu.entry(ContextMenuEntry::item(
                     "Refresh",
                     cx.listener(move |this, _, _, cx| {

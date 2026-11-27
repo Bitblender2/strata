@@ -1,3 +1,7 @@
+mod import;
+
+pub use import::{ImportedTable, match_columns, parse_csv, parse_json};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyFormat {
     Tsv,
@@ -16,6 +20,15 @@ impl CopyFormat {
             CopyFormat::Json => "JSON",
             CopyFormat::Insert => "INSERT statements",
         }
+    }
+}
+
+pub fn format_for_path(path: &std::path::Path) -> CopyFormat {
+    match path.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("json") => CopyFormat::Json,
+        Some("sql") => CopyFormat::Insert,
+        Some("tsv" | "txt") => CopyFormat::Tsv,
+        _ => CopyFormat::Csv,
     }
 }
 

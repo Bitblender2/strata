@@ -1,9 +1,11 @@
 mod actions;
 mod app_state;
 mod appearance;
+mod backup;
 mod command_palette;
 mod connection_form;
 mod connections;
+mod diagram;
 mod explorer;
 mod history_view;
 mod keymap;

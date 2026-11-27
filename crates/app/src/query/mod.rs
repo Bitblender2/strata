@@ -1,4 +1,5 @@
 mod completion;
+mod plan;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ use crate::app_state;
 use crate::explorer::Explorer;
 use completion::{CompletionNeed, CompletionQuery, SchemaCache, TableEntry, column_key};
 
-actions!(query_tab, [SaveQuery, FormatQuery, CancelQuery]);
+actions!(query_tab, [SaveQuery, FormatQuery, CancelQuery, ExplainQuery, ExplainAnalyze]);
 
 const KEY_CONTEXT: &str = "QueryTab";
 const EDITOR_FRACTION: f32 = 0.42;
@@ -35,6 +36,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-s", SaveQuery, context),
         KeyBinding::new("cmd-shift-f", FormatQuery, context),
         KeyBinding::new("cmd-.", CancelQuery, context),
+        KeyBinding::new("cmd-e", ExplainQuery, context),
+        KeyBinding::new("cmd-shift-e", ExplainAnalyze, context),
     ]);
 }
 
@@ -49,6 +52,7 @@ pub enum QueryTabEvent {
 enum ResultBody {
     Grid { grid: Entity<DataGrid>, truncated: bool },
     Message { text: SharedString, color: MessageTone },
+    Plan { root: plan::PlanNode, analyzed: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -592,6 +596,106 @@ impl QueryTab {
         cx.notify();
     }
 
+    fn explain(&mut self, analyze: bool, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(session) = self.session(cx) else {
+            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Connect first, then explain".into()));
+            return;
+        };
+        let Some((statement, sql)) = self.statements_to_run(false, cx).into_iter().next() else {
+            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Put the cursor in a statement to explain".into()));
+            return;
+        };
+        if analyze && statement.kind != StatementKind::Read {
+            cx.emit(QueryTabEvent::Toast(
+                ToastKind::Info,
+                "Explain Analyze runs the statement, so it's only offered for read queries. Use Explain instead.".into(),
+            ));
+            return;
+        }
+        let driver = session.driver();
+        let explain_sql = match (driver, analyze) {
+            (DriverKind::Postgres, false) => format!("EXPLAIN (FORMAT JSON) {sql}"),
+            (DriverKind::Postgres, true) => format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}"),
+            (DriverKind::MySql, false) => format!("EXPLAIN FORMAT=JSON {sql}"),
+            (DriverKind::MySql, true) => format!("EXPLAIN ANALYZE {sql}"),
+            (DriverKind::Sqlite, _) => format!("EXPLAIN QUERY PLAN {sql}"),
+        };
+        let request = ExecuteRequest {
+            database: self.database.clone(),
+            statements: vec![explain_sql],
+            row_limit: 10_000,
+        };
+        let handle = ExecutionHandle::default();
+        let worker = handle.clone();
+        let (task, abort) = db_runtime::spawn_abortable(cx, async move { session.execute(request, worker).await });
+        self.run_generation += 1;
+        let generation = self.run_generation;
+        self.running = Some(Running {
+            handle,
+            abort,
+            started: Instant::now(),
+            database: self.database.clone(),
+        });
+        let start = statement.range.start;
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.run_generation != generation {
+                    return;
+                }
+                this.running = None;
+                let outcome = match result {
+                    Ok(mut results) if !results.is_empty() => results.remove(0).outcome,
+                    Ok(_) => Err(db_core::QueryError::new("The server returned no plan")),
+                    Err(error) => Err(db_core::QueryError::new(format!("{error:#}"))),
+                };
+                match outcome {
+                    Ok(StatementOutcome::Rows { rows, .. }) => {
+                        let text = rows.iter().filter_map(|row| row.first().cloned().flatten()).collect::<Vec<_>>().join("\n");
+                        let parsed = match driver {
+                            DriverKind::Postgres => plan::parse_postgres(&text),
+                            DriverKind::MySql if text.trim_start().starts_with('{') => plan::parse_mysql(&text),
+                            DriverKind::MySql => Some(plan::parse_text(&text)),
+                            DriverKind::Sqlite => plan::parse_sqlite(&rows),
+                        };
+                        let title = if analyze { "Plan (analyzed)" } else { "Plan" };
+                        this.results = vec![match parsed {
+                            Some(root) => ResultTab {
+                                title: title.into(),
+                                sql: sql.clone().into(),
+                                body: ResultBody::Plan { root, analyzed: analyze },
+                            },
+                            None => ResultTab {
+                                title: title.into(),
+                                sql: sql.clone().into(),
+                                body: ResultBody::Message {
+                                    text: text.into(),
+                                    color: MessageTone::Neutral,
+                                },
+                            },
+                        }];
+                        this.active_result = 0;
+                    }
+                    Ok(StatementOutcome::Affected { .. }) => this.show_failure("The server returned no plan".into(), cx),
+                    Err(error) => {
+                        if let Some(line) = error.line {
+                            let first_line = this.editor.read(cx).line_for_offset(start);
+                            this.editor.update(cx, |editor, cx| editor.set_error_line(Some(first_line + line.saturating_sub(1)), cx));
+                        }
+                        this.show_failure(error.message, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn cancel(&mut self, cx: &mut Context<Self>) {
         let Some(running) = self.running.take() else { return };
         self.run_generation += 1;
@@ -839,6 +943,20 @@ impl QueryTab {
                     .flex()
                     .gap_2()
                     .child(
+                        Button::new("query-explain", "Explain")
+                            .variant(ButtonVariant::Ghost)
+                            .shortcut("⌘E")
+                            .disabled(running)
+                            .on_click(cx.listener(|this, _, _, cx| this.explain(false, cx))),
+                    )
+                    .child(
+                        Button::new("query-explain-analyze", "Analyze")
+                            .variant(ButtonVariant::Ghost)
+                            .shortcut("⇧⌘E")
+                            .disabled(running)
+                            .on_click(cx.listener(|this, _, _, cx| this.explain(true, cx))),
+                    )
+                    .child(
                         Button::new("query-format", "Format")
                             .variant(ButtonVariant::Ghost)
                             .shortcut("⇧⌘F")
@@ -873,6 +991,25 @@ impl QueryTab {
             )
     }
 
+    fn export_result(&mut self, cx: &mut Context<Self>) {
+        let Some(ResultTab { body: ResultBody::Grid { grid, .. }, .. }) = self.results.get(self.active_result) else { return };
+        let grid = grid.clone();
+        let directory = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
+        let receiver = cx.prompt_for_new_path(&directory, Some("results.csv"));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = receiver.await else { return };
+            let format = transfer::format_for_path(&path);
+            let text = grid.update(cx, |grid, _| grid.export_all(format));
+            let result = std::fs::write(&path, text);
+            this.update(cx, |_, cx| match result {
+                Ok(()) => cx.emit(QueryTabEvent::Toast(ToastKind::Success, format!("Saved {}", path.display()).into())),
+                Err(error) => cx.emit(QueryTabEvent::Toast(ToastKind::Error, format!("Could not save: {error}").into())),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
         if self.results.is_empty() {
@@ -890,8 +1027,10 @@ impl QueryTab {
                 .into_any_element();
         }
         let active = self.active_result.min(self.results.len() - 1);
+        let exportable = matches!(self.results.get(active), Some(ResultTab { body: ResultBody::Grid { .. }, .. }));
         let tab_strip = div()
             .flex()
+            .items_center()
             .gap_1()
             .px_2()
             .border_b_1()
@@ -913,7 +1052,15 @@ impl QueryTab {
                         this.active_result = index;
                         cx.notify();
                     }))
-            }));
+            }))
+            .child(div().flex_1())
+            .when(exportable, |strip| {
+                strip.child(
+                    Button::new("result-export", "Export…")
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| this.export_result(cx))),
+                )
+            });
         let current = &self.results[active];
         let body = match &current.body {
             ResultBody::Grid { grid, truncated } => div()
@@ -929,6 +1076,7 @@ impl QueryTab {
                     )))
                 })
                 .into_any_element(),
+            ResultBody::Plan { root, analyzed } => render_plan(root, *analyzed, cx),
             ResultBody::Message { text, color } => {
                 let tone: Hsla = match color {
                     MessageTone::Neutral => colors.text_muted,
@@ -971,6 +1119,82 @@ impl QueryTab {
     }
 }
 
+fn render_plan(root: &plan::PlanNode, analyzed: bool, cx: &App) -> gpui::AnyElement {
+    let colors = cx.theme().colors;
+    let mono = cx.theme().mono_font.clone();
+    let max_cost = root.max_cost().max(f64::EPSILON);
+    let rows = root.flatten().into_iter().enumerate().map(|(index, (depth, node))| {
+        let share = node.cost.map(|cost| (cost / max_cost).clamp(0., 1.) as f32);
+        let mut numbers = Vec::new();
+        if let Some(cost) = node.cost {
+            numbers.push(format!("cost {cost:.1}"));
+        }
+        if let Some(rows) = node.rows {
+            numbers.push(format!("est. {rows:.0} rows"));
+        }
+        if let Some(actual) = node.actual_rows {
+            numbers.push(format!("actual {actual:.0} rows"));
+        }
+        if let Some(ms) = node.actual_ms {
+            numbers.push(format!("{ms:.2} ms"));
+        }
+        let misestimated = matches!((node.rows, node.actual_rows), (Some(estimate), Some(actual)) if estimate > 0. && (actual / estimate > 10. || estimate / actual.max(1.) > 10.));
+        div()
+            .id(("plan-node", index))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pl(px(12. + depth as f32 * 22.))
+            .pr_3()
+            .py_1()
+            .border_b_1()
+            .border_color(colors.border_subtle)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(colors.text).child(format!("{}{}", if depth > 0 { "↳ " } else { "" }, node.label)))
+                    .child(div().text_xs().text_color(if misestimated { colors.warning } else { colors.text_faint }).child(numbers.join(" · ")))
+                    .children(share.map(|share| {
+                        div()
+                            .w(px(120.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(colors.elevated)
+                            .child(div().h_full().rounded_full().w(px(120. * share)).bg(if share > 0.6 { colors.danger } else if share > 0.25 { colors.warning } else { colors.accent }))
+                    })),
+            )
+            .when(!node.details.is_empty(), |row| {
+                row.child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_xs()
+                        .text_color(colors.text_muted)
+                        .child(node.details.iter().map(|(key, value)| format!("{key}: {value}")).collect::<Vec<_>>().join("   ")),
+                )
+            })
+    });
+    div()
+        .id("plan-view")
+        .size_full()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .px_3()
+                .py_2()
+                .text_xs()
+                .text_color(colors.text_faint)
+                .child(if analyzed {
+                    "Executed and measured. Amber row counts mean the planner's estimate was off by 10× or more."
+                } else {
+                    "Estimated plan; the query was not run. Bars show each step's share of the total cost."
+                }),
+        )
+        .children(rows)
+        .into_any_element()
+}
+
 fn format_elapsed(elapsed: Duration) -> String {
     let millis = elapsed.as_secs_f64() * 1000.;
     if millis < 1000. { format!("{millis:.0} ms") } else { format!("{:.2} s", millis / 1000.) }
@@ -996,6 +1220,8 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::format))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &ExplainQuery, _, cx| this.explain(false, cx)))
+            .on_action(cx.listener(|this, _: &ExplainAnalyze, _, cx| this.explain(true, cx)))
             .flex()
             .flex_col()
             .size_full()

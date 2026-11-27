@@ -1,7 +1,7 @@
 ---
 type: phase
 phase: 6
-status: planned
+status: next
 tags: [phase]
 ---
 # Phase 6 — AI Assist

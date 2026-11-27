@@ -561,6 +561,28 @@ impl DataGrid {
         cx.notify();
     }
 
+    pub fn export_all(&self, format: CopyFormat) -> String {
+        let visible = self.visible_columns();
+        let names: Vec<String> = visible.iter().map(|column| self.columns[*column].name.to_string()).collect();
+        let rows: Vec<Vec<Option<String>>> = self
+            .rows
+            .iter()
+            .map(|row| visible.iter().map(|column| row.get(*column).cloned().flatten().map(|value| value.to_string())).collect())
+            .collect();
+        let fallback = InsertTargetSpec {
+            qualifier: None,
+            table: "query_result".into(),
+            quote: IdentifierQuote::Double,
+        };
+        let spec = self.insert_target.as_ref().unwrap_or(&fallback);
+        let target = InsertTarget {
+            qualifier: spec.qualifier.as_deref(),
+            table: &spec.table,
+            quote: spec.quote,
+        };
+        transfer::format(&Selection { columns: &names, rows: &rows }, format, &target)
+    }
+
     pub fn copy_rows(&mut self, format: CopyFormat, cx: &mut Context<Self>) {
         let visible = self.visible_columns();
         let names: Vec<String> = visible.iter().map(|column| self.columns[*column].name.to_string()).collect();

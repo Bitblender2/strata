@@ -1,6 +1,6 @@
 ---
 type: module
-status: not-started
+status: done
 phase: 5
 layer: Data
 crate: net
@@ -23,6 +23,6 @@ tags: [module, phase-5, layer/data]
 - _(none yet)_
 
 ## Notes / open questions
-- 
+- Implemented with the system ssh, see [[ADR-008 System ssh and client tools]]. SSL: Verify CA / Verify full with CA, client cert and key files (Postgres and MySQL).
 
 Back to [[Modules Index]] · [[Progress Tracker]]

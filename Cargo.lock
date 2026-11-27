@@ -4944,6 +4944,7 @@ dependencies = [
  "db_postgres",
  "db_runtime",
  "db_sqlite",
+ "dirs",
  "editor",
  "gpui",
  "gpui_platform",

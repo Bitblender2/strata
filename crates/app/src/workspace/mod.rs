@@ -18,6 +18,7 @@ use crate::actions::{
 use crate::command_palette::{Command, CommandPalette, PaletteEvent};
 use crate::history_view::{HistoryEvent, HistoryView};
 use crate::query::{QueryTab, QueryTabEvent, QueryTabOptions};
+use crate::diagram::{DiagramEvent, DiagramView};
 use crate::server_view::{ServerSection, ServerView, ServerViewEvent};
 use crate::connection_form::{ConnectionForm, ConnectionFormEvent};
 use crate::explorer::{Explorer, ExplorerEvent, NewQueryRequest, TableTarget};
@@ -166,6 +167,10 @@ impl Workspace {
         match event {
             ExplorerEvent::NewConnection => self.open_connection_form(None, window, cx),
             ExplorerEvent::OpenServer { connection_id, roles } => self.open_server(connection_id.clone(), *roles, cx),
+            ExplorerEvent::Backup { connection_id, database, restore } => self.choose_backup_file(connection_id.clone(), database.clone(), *restore, cx),
+            ExplorerEvent::OpenDiagram { connection_id, database, schema } => {
+                self.open_diagram(connection_id.clone(), database.clone(), schema.clone(), cx)
+            }
             ExplorerEvent::NewQuery(NewQueryRequest { connection_id, database, sql, run }) => {
                 let title = sql.as_ref().map(|_| gpui::SharedString::from("Select"));
                 self.open_query(title, Some(connection_id.clone()), sql.clone().unwrap_or_default(), database.clone(), None, *run, window, cx);
@@ -177,6 +182,106 @@ impl Workspace {
             ExplorerEvent::OpenTable(target) => self.open_table(target.clone(), cx),
             ExplorerEvent::Toast(kind, message) => self.show_toast(*kind, message.clone(), cx),
         }
+    }
+
+    fn choose_backup_file(&mut self, connection_id: String, database: String, restore: bool, cx: &mut Context<Self>) {
+        if restore {
+            let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Restore".into()),
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(Some(paths))) = receiver.await
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    this.update(cx, |this, cx| this.open_modal(ModalKind::ConfirmRestore { connection_id, database, path }, cx)).ok();
+                }
+            })
+            .detach();
+            return;
+        }
+        let file_based = self
+            .explorer
+            .read(cx)
+            .connections()
+            .iter()
+            .find(|config| config.id == connection_id)
+            .is_some_and(|config| config.driver.is_file_based());
+        let extension = if file_based { "sqlite" } else { "sql" };
+        let directory = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
+        let receiver = cx.prompt_for_new_path(&directory, Some(&format!("{database}-backup.{extension}")));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = receiver.await {
+                this.update(cx, |this, cx| this.run_backup(connection_id, database, path, false, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn run_backup(&mut self, connection_id: String, database: String, path: std::path::PathBuf, restore: bool, cx: &mut Context<Self>) {
+        let explorer = self.explorer.read(cx);
+        let Some(config) = explorer.connections().iter().find(|config| config.id == connection_id).cloned() else { return };
+        let session = explorer.session(&connection_id);
+        let endpoint = match explorer.tunnel_port(&connection_id) {
+            Some(port) => crate::backup::Endpoint { host: "127.0.0.1".into(), port },
+            None => crate::backup::Endpoint { host: config.host.clone(), port: config.port },
+        };
+        let verb = if restore { "Restoring" } else { "Backing up" };
+        self.show_toast(ToastKind::Info, format!("{verb} {database}…"), cx);
+        let label = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_string();
+        let task = db_runtime::spawn(cx, async move {
+            if config.driver.is_file_based() {
+                let session = session.ok_or_else(|| anyhow::anyhow!("Connect to the SQLite file first"))?;
+                std::fs::remove_file(&path).ok();
+                let request = db_core::ExecuteRequest {
+                    database: None,
+                    statements: vec![crate::backup::sqlite_backup_sql(&path)],
+                    row_limit: 1,
+                };
+                let results = session.execute(request, db_core::ExecutionHandle::default()).await?;
+                if let Some(error) = results.into_iter().find_map(|result| result.outcome.err()) {
+                    anyhow::bail!(error.message);
+                }
+                return Ok(());
+            }
+            let password = crate::connections::load_password(&config.id).await?;
+            let command = if restore {
+                crate::backup::restore_command(&config, &endpoint, &database, password.as_deref(), &path)?
+            } else {
+                crate::backup::backup_command(&config, &endpoint, &database, password.as_deref(), &path)?
+            };
+            tokio::task::spawn_blocking(move || crate::backup::run(&command)).await?
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    let message = if restore { format!("Restored {label}") } else { format!("Backed up to {label}") };
+                    this.show_toast(ToastKind::Success, message, cx);
+                }
+                Err(error) => this.show_toast(ToastKind::Error, format!("{error:#}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_diagram(&mut self, connection_id: String, database: String, schema: String, cx: &mut Context<Self>) {
+        let key: gpui::SharedString = format!("diagram:{connection_id}/{database}/{schema}").into();
+        if self.focus_tab_with_key(&key, cx) {
+            return;
+        }
+        let Some(session) = self.explorer.read(cx).session(&connection_id) else {
+            self.show_toast(ToastKind::Info, "Connect first, then open the diagram", cx);
+            return;
+        };
+        let view = cx.new(|cx| DiagramView::new(session, database, schema, cx));
+        self._subscriptions.push(cx.subscribe(&view, |this, _, event: &DiagramEvent, cx| match event {
+            DiagramEvent::Toast(kind, message) => this.show_toast(*kind, message.clone(), cx),
+        }));
+        self.open_tab(TabKind::Diagram { key, view }, cx);
     }
 
     fn open_server(&mut self, connection_id: String, roles: bool, cx: &mut Context<Self>) {

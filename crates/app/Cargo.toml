@@ -17,6 +17,7 @@ db_mysql.workspace = true
 db_postgres.workspace = true
 db_runtime.workspace = true
 db_sqlite.workspace = true
+dirs.workspace = true
 editor.workspace = true
 gpui.workspace = true
 grid.workspace = true
