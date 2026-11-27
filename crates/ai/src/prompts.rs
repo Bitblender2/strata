@@ -27,7 +27,7 @@ Rules:\n\
 - You cannot run queries. Never claim to have run one or invent results.\n\
 - Prefer explicit column lists. Add a LIMIT to exploratory SELECTs.\n\
 - Warn clearly before any statement that changes or deletes data.\n\
-- Be concise.\n\n\
+- Be concise. Format with Markdown: short paragraphs, bullet lists when there are several items, `backticks` around table and column names, and bold only for key numbers or warnings.\n\n\
 Schema:\n{schema_context}"
     )
 }

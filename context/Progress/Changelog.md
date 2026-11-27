@@ -4,6 +4,10 @@ tags: [log]
 ---
 # Changelog
 
+## 2026-11-28 (Ciel formats replies)
+- Ciel's replies are rendered as Markdown: headings, paragraphs, **bold** / *italic* / `code` / strikethrough / links, bullet and numbered lists (nested), quotes, rules and tables; SQL code blocks keep Insert / Replace / Copy. Parser in `assistant/markdown.rs` (tested; leaves `snake_case` and `2 * 3` alone).
+- System prompt asks for short paragraphs and lists.
+
 ## 2026-11-28 (assistant named Ciel)
 - The AI assistant is now **Ciel**: panel title, reply labels ("Ciel · using <database>"), ✦ Ciel button, Fix with Ciel / Ask Ciel to optimize, connection-form texts, AI Settings · Ciel, system prompt and README.
 

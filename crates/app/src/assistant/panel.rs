@@ -5,7 +5,8 @@ use ai::{AssistTask, ChatMessage, ChatRequest, StreamEvent};
 use grid::{ColumnSpec, DataGrid};
 use db_core::DatabaseSession;
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, ScrollHandle, SharedString,
+    App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, HighlightStyle, ScrollHandle,
+    SharedString, StrikethroughStyle, StyledText, UnderlineStyle,
     Subscription, Task, Window, div, prelude::*, px,
 };
 use settings::AppSettings;
@@ -99,40 +100,6 @@ impl Message {
     fn note(text: &str) -> Self {
         Self::new(Role::Error, text.to_string())
     }
-}
-
-enum Segment {
-    Text(String),
-    Code(String),
-}
-
-fn segments(text: &str) -> Vec<Segment> {
-    let mut output = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("```") {
-        let before = rest[..start].trim();
-        if !before.is_empty() {
-            output.push(Segment::Text(before.to_string()));
-        }
-        let after = &rest[start + 3..];
-        let body_start = after.find('\n').map_or(after.len(), |newline| newline + 1);
-        let body = &after[body_start..];
-        match body.find("```") {
-            Some(end) => {
-                output.push(Segment::Code(body[..end].trim_end().to_string()));
-                rest = &body[end + 3..];
-            }
-            None => {
-                output.push(Segment::Code(body.trim_end().to_string()));
-                rest = "";
-            }
-        }
-    }
-    let tail = rest.trim();
-    if !tail.is_empty() {
-        output.push(Segment::Text(tail.to_string()));
-    }
-    output
 }
 
 pub struct AiPanel {
@@ -603,6 +570,146 @@ impl AiPanel {
         cx.notify();
     }
 
+    fn styled_text(&self, inline: &super::markdown::Inline, cx: &App) -> StyledText {
+        let colors = cx.theme().colors;
+        let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = inline
+            .spans
+            .iter()
+            .map(|(range, style)| {
+                let mut highlight = HighlightStyle::default();
+                if style.bold {
+                    highlight.font_weight = Some(FontWeight::BOLD);
+                }
+                if style.italic {
+                    highlight.font_style = Some(FontStyle::Italic);
+                }
+                if style.code {
+                    highlight.background_color = Some(colors.elevated);
+                    highlight.color = Some(colors.accent);
+                }
+                if style.strike {
+                    highlight.strikethrough = Some(StrikethroughStyle { thickness: px(1.), color: None });
+                }
+                if style.link {
+                    highlight.color = Some(colors.accent);
+                    highlight.underline = Some(UnderlineStyle { thickness: px(1.), color: Some(colors.accent), wavy: false });
+                }
+                (range.clone(), highlight)
+            })
+            .collect();
+        StyledText::new(inline.text.clone()).with_highlights(highlights)
+    }
+
+    fn render_block(&self, id: usize, block: super::markdown::Block, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use super::markdown::Block;
+        let colors = cx.theme().colors;
+        let mono = cx.theme().mono_font.clone();
+        match block {
+            Block::Heading { level, text } => div()
+                .pt_1()
+                .when(level <= 2, |heading| heading.text_base())
+                .when(level > 2, |heading| heading.text_sm())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(colors.text)
+                .child(self.styled_text(&text, cx))
+                .into_any_element(),
+            Block::Paragraph(text) => div().text_sm().text_color(colors.text).child(self.styled_text(&text, cx)).into_any_element(),
+            Block::ListItem { depth, marker, text } => div()
+                .flex()
+                .gap_2()
+                .pl(px(4. + depth as f32 * 16.))
+                .text_sm()
+                .text_color(colors.text)
+                .child(div().flex_none().min_w(px(14.)).text_color(colors.text_muted).child(marker))
+                .child(div().flex_1().min_w_0().child(self.styled_text(&text, cx)))
+                .into_any_element(),
+            Block::Quote(text) => div()
+                .pl_2()
+                .border_l_2()
+                .border_color(colors.border)
+                .text_sm()
+                .italic()
+                .text_color(colors.text_muted)
+                .child(self.styled_text(&text, cx))
+                .into_any_element(),
+            Block::Rule => div().h(px(1.)).my_1().bg(colors.border_subtle).into_any_element(),
+            Block::Table { header, rows } => {
+                let columns = header.len().max(1);
+                let cell = |content: StyledText| div().flex_1().min_w_0().px_2().py_1().child(content);
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(colors.border)
+                    .overflow_hidden()
+                    .text_xs()
+                    .child(
+                        div()
+                            .flex()
+                            .bg(colors.elevated)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.text_muted)
+                            .children(header.iter().map(|inline| cell(self.styled_text(inline, cx)))),
+                    )
+                    .children(rows.iter().enumerate().map(|(row_index, row)| {
+                        div()
+                            .flex()
+                            .border_t_1()
+                            .border_color(colors.border_subtle)
+                            .text_color(colors.text)
+                            .when(row_index % 2 == 1, |line| line.bg(colors.surface))
+                            .children((0..columns).map(|column| cell(self.styled_text(&row.get(column).cloned().unwrap_or_default(), cx))))
+                    }))
+                    .into_any_element()
+            }
+            Block::Code { language, code } => {
+                let is_sql = language.is_empty() || matches!(language.as_str(), "sql" | "postgresql" | "postgres" | "mysql" | "sqlite" | "psql");
+                let insert = code.clone();
+                let replace = code.clone();
+                let copy = code.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.surface)
+                    .when(!language.is_empty(), |card| {
+                        card.child(div().px_2().pt_1().text_xs().text_color(colors.text_faint).child(language.clone()))
+                    })
+                    .child(div().p_2().font_family(mono).text_xs().text_color(colors.text).child(code))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .px_1()
+                            .py_1()
+                            .border_t_1()
+                            .border_color(colors.border_subtle)
+                            .when(is_sql, |actions| {
+                                actions
+                                    .child(
+                                        Button::new(("ai-insert", id), "Insert")
+                                            .variant(ButtonVariant::Primary)
+                                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(AiPanelEvent::Insert(insert.clone())))),
+                                    )
+                                    .child(
+                                        Button::new(("ai-replace", id), "Replace editor")
+                                            .variant(ButtonVariant::Ghost)
+                                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(AiPanelEvent::Replace(replace.clone())))),
+                                    )
+                            })
+                            .child(Button::new(("ai-copy", id), "Copy").variant(ButtonVariant::Ghost).on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                cx.emit(AiPanelEvent::Toast(ToastKind::Info, "Copied".into()));
+                            }))),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
     fn render_message(&self, index: usize, message: &Message, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = cx.theme().colors;
         let mono = cx.theme().mono_font.clone();
@@ -618,50 +725,10 @@ impl AiPanel {
             Role::Error => ("Note".to_string(), colors.danger),
         };
         let body: Vec<gpui::AnyElement> = if message.role == Role::Assistant {
-            segments(&message.text)
+            super::markdown::parse(&message.text)
                 .into_iter()
                 .enumerate()
-                .map(|(position, segment)| match segment {
-                    Segment::Text(text) => div().text_sm().text_color(colors.text).child(text).into_any_element(),
-                    Segment::Code(code) => {
-                        let id = index * 100 + position;
-                        let insert = code.clone();
-                        let replace = code.clone();
-                        let copy = code.clone();
-                        div()
-                            .flex()
-                            .flex_col()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(colors.border)
-                            .bg(colors.surface)
-                            .child(div().p_2().font_family(mono.clone()).text_xs().text_color(colors.text).child(code))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_1()
-                                    .px_1()
-                                    .py_1()
-                                    .border_t_1()
-                                    .border_color(colors.border_subtle)
-                                    .child(
-                                        Button::new(("ai-insert", id), "Insert")
-                                            .variant(ButtonVariant::Primary)
-                                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(AiPanelEvent::Insert(insert.clone())))),
-                                    )
-                                    .child(
-                                        Button::new(("ai-replace", id), "Replace editor")
-                                            .variant(ButtonVariant::Ghost)
-                                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(AiPanelEvent::Replace(replace.clone())))),
-                                    )
-                                    .child(Button::new(("ai-copy", id), "Copy").variant(ButtonVariant::Ghost).on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                                        cx.emit(AiPanelEvent::Toast(ToastKind::Info, "Copied SQL".into()));
-                                    }))),
-                            )
-                            .into_any_element()
-                    }
-                })
+                .map(|(position, block)| self.render_block(index * 100 + position, block, cx))
                 .collect()
         } else {
             vec![div().text_sm().text_color(if message.role == Role::Error { colors.danger } else { colors.text }).child(message.text.clone()).into_any_element()]

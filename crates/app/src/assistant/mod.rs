@@ -1,4 +1,5 @@
 pub mod agent;
+mod markdown;
 mod panel;
 mod settings_view;
 
