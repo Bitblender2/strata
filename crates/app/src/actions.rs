@@ -1,0 +1,20 @@
+gpui::actions!(
+    strata,
+    [
+        Quit,
+        About,
+        OpenSettingsFile,
+        RevealLogs,
+        ToggleSidebar,
+        ToggleTheme,
+        NewConnection,
+        NewQueryTab,
+        OpenGallery,
+        OpenHistory,
+        OpenCommandPalette,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        Dismiss,
+    ]
+);

@@ -1,0 +1,72 @@
+---
+type: log
+tags: [log]
+---
+# Changelog
+
+## 2026-11-27 (Phase 3 complete)
+- New crates: `sql_lang` (tokenizer, statement splitting, statement under cursor, referenced tables, formatter), `editor` (GPUI SQL editor). See [[ADR-007 Own SQL lexer and editor]].
+- [[SQL Editor]]: line numbers, highlighting, selection (mouse, shift, double/triple click), word and line moves, auto-indent, Tab/⇧Tab, ⌘/ comments, undo/redo with typing groups, clipboard, IME, error-line marker, autocomplete popup (ctrl-space or typing).
+- [[Query Runner]]: `execute` + server-side `cancel` in both drivers (live-tested).
+- Query tab with result tabs, destructive-statement confirmation, history recording, Save / Save As.
+- [[Query History]] + [[Saved Queries]] tab (⌘Y), [[Command Palette]] (⇧⌘P), explorer "New Query" and "Select Top 100 in Query".
+- 44 tests pass; no warnings.
+
+## 2026-11-27 (row search)
+- **Search rows** box in the Data tab: searches every column of the table on the server (case-insensitive on Postgres), not just the loaded page. Waits 300 ms after typing (Enter searches at once, Esc clears). Combines with filters, sorting and paging; Count rows counts the matches.
+- Matching cells are highlighted in the [[Data Grid]].
+- `db_core::where_clause` gained a `search` term (one bound parameter per column, wildcards escaped); tested, plus live tests on Postgres and MySQL. 22 tests pass.
+
+## 2026-11-27 (Phase 2 complete)
+- **Filter builder**: WHERE / AND rows (column, operator, value). Operators: = ≠ < ≤ > ≥, contains, doesn't contain, starts with, ends with, is NULL, is not NULL. Values are always bound parameters; column names must match the table; LIKE wildcards are escaped. Postgres casts values to the column type (`CAST($n AS type)`) and uses ILIKE. Counting respects filters. Built in `db_core::where_clause`, tested (including a hostile column name).
+- **Grid**: drag header edges to resize; right-click a header to sort, move left/right, hide, or show all; widths survive paging; type-aware cells (numbers right-aligned, booleans green/grey, JSON accent, binary faint, NULL italic).
+- **Selection**: click, shift-click, click row numbers for whole rows, ⇧↑↓←→ to extend, arrow keys to move, ⌘A all rows.
+- **Copy**: ⌘C copies selected cells; right-click → copy rows as TSV / CSV / JSON / INSERT (new `transfer` crate, tested); a toast confirms.
+- **Value panel**: full cell value, type, character count, pretty-printed JSON, Copy value.
+- **Timing and cancel**: elapsed time per page; Cancel while loading (client-side abort, stale results ignored).
+- Tests: 21 passing (including live Postgres and MySQL).
+
+## 2026-11-27 (Phase 1 complete, Phase 2 started)
+- Postgres verified live (18.3): connection added by typing into the form; password saved to the Keychain by Strata; catalog, paging and count tests pass across 4 databases.
+- Table tabs are now sub-tabbed: **Data** (first), Columns, Indexes, Foreign Keys (with counts).
+- New `grid` crate: virtualized [[Data Grid]] with sticky header, row numbers, auto column widths, horizontal scroll, NULL styling, click-to-sort headers (▲/▼/off), cell selection, ⌘C copy cell, ⇧⌘C copy row as TSV.
+- Data tab: paging (page size = `query_row_limit`, default 500), Previous/Next, rows-range label, estimated or exact count ("Count rows").
+- Drivers: `fetch_rows`, `count_rows`; `db_core::order_columns` (tested).
+
+## 2026-11-27 (Phase 1: 6 of 7)
+- New crates: `db_core` (types and the `DatabaseSession` trait), `db_runtime` (Tokio bridge, moved out of db_core), `db_postgres`, `db_mysql`, `secrets` (macOS Keychain). See [[ADR-006 Driver interface]].
+- [[Connection Manager]]: form with PostgreSQL/MySQL switch (default ports and users follow), host, port, user, masked password, database, SSL mode, read-only and production flags; Test Connection, Save, Save & Connect; Tab/Shift-Tab between fields; Enter saves and connects.
+- [[Secrets (Keychain)]]: passwords saved under service "Strata"; editing keeps the saved password unless a new one is typed.
+- [[App Storage]]: connections CRUD (tested).
+- [[Explorer Sidebar]]: connections → databases → schemas (Postgres) → Tables/Views/Functions → columns, loaded lazily; status dots; error messages inline; right-click menus; filter across loaded nodes; delete with a confirmation modal.
+- Table tab: columns (type, null, default, PK/identity/auto_increment), indexes, foreign keys, estimated row count, Refresh.
+- UI Kit: Checkbox, SegmentedControl, masked TextInput, disabled Button, richer TreeItem.
+- Verified: MySQL driver test against local MySQL 9.6 passes; connected through the real UI. Postgres not yet verified live.
+
+## 2026-11-27 (Phase 0 complete)
+- [[UI Kit]]: TextInput (IME, selection, clipboard, Enter/Escape events), TreeItem, ResizeHandle, Modal, Toast/ToastStack, ContextMenu. Tabs gained a right-click hook.
+- UI Gallery tab (⇧⌘G) to try every component.
+- Resizable sidebar (180–520 px) with a connection filter input; width and visibility are saved.
+- Tab context menu: Close, Close Others, Close All (with a confirmation modal and a toast).
+- About modal; Strata menu gains Settings… (⌘,) and Reveal Logs.
+- [[Settings]]: `settings.toml` with theme, fonts, UI zoom, query row limit and destructive-query confirmation; live reload; the theme toggle writes back.
+- [[App Storage]]: SQLite `strata.db` with migrations (kv, connections, query_history, saved_queries).
+- [[Async Runtime Bridge]]: Tokio runtime in `db_core` with `spawn` / `block_on` for GPUI.
+- [[Logging & Diagnostics]]: tracing to stderr and a daily file in `~/Library/Logs/Strata`; panics are logged.
+- Decided [[ADR-002 UI component library]]: own kit.
+- Tests: storage (2) and settings (2) pass; no warnings.
+
+## 2026-11-27 (Phase 0 starts)
+- Vendored GPUI at Zed `72bad71c` (22 crates and 7 git deps, ~56 MB) via `scripts/fetch_vendor.sh`. See [[ADR-005 Vendored GPUI and toolchain]].
+- Pinned Rust 1.100 (minimal profile); dev builds use `runtime_shaders`.
+- First window runs: custom title bar, connections sidebar (empty state), tab bar (Welcome / New Connection / Query tabs), welcome screen, status bar.
+- [[Theme]]: dark and light themes, toggled with ⇧⌘L.
+- [[UI Kit]]: Button, ListItem, SectionHeader, Tab, TabBar, StatusBar, StatusDot.
+- [[Actions & Keymap]]: ⌘B sidebar, ⌘N connection, ⌘T query tab, ⌘W close, ⌃Tab / ⌃⇧Tab switch tabs, ⌘Q quit; macOS menus.
+- `scripts/check_no_comments.py` enforces the no-comments rule ([[Conventions]]).
+
+## 2026-11-27
+- Created the context vault: [[Vision]], [[Architecture]], [[Roadmap]], 9 phases, 48 modules, [[Progress Tracker]], AI design notes, 4 ADRs.
+- Checked the local environment: Postgres 18.3 and MySQL 9.6 are running ([[Local Environment]]).
+
+Back to [[Home]]

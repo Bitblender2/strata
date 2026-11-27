@@ -1,0 +1,72 @@
+{
+  "collapse-filter": true,
+  "search": "",
+  "showTags": false,
+  "showAttachments": false,
+  "hideUnresolved": false,
+  "showOrphans": true,
+  "collapse-color-groups": true,
+  "colorGroups": [
+    {
+      "query": "path:Phases",
+      "color": {
+        "a": 1,
+        "rgb": 16761600
+      }
+    },
+    {
+      "query": "path:AI OR tag:#layer/ai",
+      "color": {
+        "a": 1,
+        "rgb": 11751935
+      }
+    },
+    {
+      "query": "tag:#layer/ui",
+      "color": {
+        "a": 1,
+        "rgb": 4109311
+      }
+    },
+    {
+      "query": "tag:#layer/data",
+      "color": {
+        "a": 1,
+        "rgb": 3790461
+      }
+    },
+    {
+      "query": "tag:#layer/core",
+      "color": {
+        "a": 1,
+        "rgb": 10066329
+      }
+    },
+    {
+      "query": "path:Decisions",
+      "color": {
+        "a": 1,
+        "rgb": 16737380
+      }
+    },
+    {
+      "query": "tag:#hub",
+      "color": {
+        "a": 1,
+        "rgb": 16777215
+      }
+    }
+  ],
+  "collapse-display": true,
+  "showArrow": false,
+  "textFadeMultiplier": 0,
+  "nodeSizeMultiplier": 1.2,
+  "lineSizeMultiplier": 1,
+  "collapse-forces": true,
+  "centerStrength": 0.518713248970312,
+  "repelStrength": 12,
+  "linkStrength": 1,
+  "linkDistance": 180,
+  "scale": 1.1543378362722125,
+  "close": false
+}
