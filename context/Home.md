@@ -4,7 +4,7 @@ tags: [hub]
 ---
 # Strata — Home
 
-> **Strata** is a native, GPU-accelerated database manager built in Rust with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). Think Beekeeper Studio / TablePlus, with built-in AI and a safe database agent that works with any OpenAI-compatible API.
+> **Strata** is a native, GPU-accelerated database manager built in Rust with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). Think Beekeeper Studio / TablePlus, with **Ciel**, a built-in AI assistant and safe database agent that works with any OpenAI-compatible API.
 
 ## Start here
 - [[Vision]]: what we are building and why

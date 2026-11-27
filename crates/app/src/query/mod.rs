@@ -299,7 +299,7 @@ impl QueryTab {
         use crate::assistant::panel_action::QuickAction;
         self.ai_open = true;
         if self.assist_context(cx).is_none() {
-            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Connect to a database first so the AI can see its schema".into()));
+            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Connect to a database first so Ciel can see its schema".into()));
             cx.notify();
             return;
         }
@@ -309,7 +309,7 @@ impl QueryTab {
             QuickAction::Ask | QuickAction::WriteSql => {
                 let Some(question) = self.ai_panel.update(cx, |panel, cx| panel.take_question(cx)) else {
                     self.focus_ai_input(window, cx);
-                    cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Type what you need in the AI box first".into()));
+                    cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Type what you need in Ciel's box first".into()));
                     cx.notify();
                     return;
                 };
@@ -342,7 +342,7 @@ impl QueryTab {
         let Some(context) = self.assist_context(cx) else { return };
         if context.access == db_core::AiAccess::Off {
             self.ai_panel.update(cx, |panel, cx| {
-                panel.show_notice("The AI is turned off for this connection. Change it in Edit Connection → AI access.".into(), cx)
+                panel.show_notice("Ciel is turned off for this connection. Change it in Edit Connection → AI access.".into(), cx)
             });
             cx.notify();
             return;
@@ -1184,7 +1184,7 @@ impl QueryTab {
                     .flex()
                     .gap_2()
                     .child(
-                        Button::new("query-ai", "✦ AI")
+                        Button::new("query-ai", "✦ Ciel")
                             .variant(if self.ai_open { ButtonVariant::Primary } else { ButtonVariant::Ghost })
                             .shortcut("⌘K")
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_assistant(&ToggleAssistant, window, cx))),
@@ -1328,7 +1328,7 @@ impl QueryTab {
                 .flex_col()
                 .size_full()
                 .child(div().flex().px_3().pt_2().child(
-                    Button::new("plan-ask-ai", "Ask AI to optimize").on_click(cx.listener(|this, _, window, cx| {
+                    Button::new("plan-ask-ai", "Ask Ciel to optimize").on_click(cx.listener(|this, _, window, cx| {
                         this.run_ai(crate::assistant::panel_action::QuickAction::Optimize, window, cx)
                     })),
                 ))
@@ -1350,7 +1350,7 @@ impl QueryTab {
                     .gap_2()
                     .child(div().text_sm().text_color(tone).child(text.clone()))
                     .when(matches!(color, MessageTone::Error) && self.last_error.is_some(), |message| {
-                        message.child(div().child(Button::new("error-fix-ai", "Fix with AI").variant(ButtonVariant::Primary).on_click(cx.listener(
+                        message.child(div().child(Button::new("error-fix-ai", "Fix with Ciel").variant(ButtonVariant::Primary).on_click(cx.listener(
                             |this, _, window, cx| this.run_ai(crate::assistant::panel_action::QuickAction::Fix, window, cx),
                         ))))
                     })

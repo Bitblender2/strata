@@ -588,13 +588,13 @@ impl Render for ConnectionForm {
                 cx,
             ))
             .child(div().pl(px(LABEL_WIDTH + 12.)).text_xs().text_color(colors.text_faint).child(match self.ai_access {
-                AiAccess::Off => "The AI assistant can't use this connection.",
-                AiAccess::SchemaOnly => "The AI sees table and column names but can't run queries.",
-                AiAccess::ReadData => "The AI can run read-only queries; results go to your AI provider.",
+                AiAccess::Off => "Ciel, the AI assistant, can't use this connection.",
+                AiAccess::SchemaOnly => "Ciel sees table and column names but can't run queries.",
+                AiAccess::ReadData => "Ciel can run read-only queries; results go to your AI provider.",
                 AiAccess::ProposeChanges if self.is_production || self.read_only => {
-                    "Production and read-only connections are limited to Read data: the AI can't propose changes here."
+                    "Production and read-only connections are limited to Read data: Ciel can't propose changes here."
                 }
-                AiAccess::ProposeChanges => "The AI can also propose changes; each one runs only after you approve it.",
+                AiAccess::ProposeChanges => "Ciel can also propose changes; each one runs only after you approve it.",
             }))
             .child(div().pl(px(LABEL_WIDTH + 12.)).child(self.render_status(cx)))
             .child(
@@ -622,7 +622,7 @@ impl Render for ConnectionForm {
                     ),
             )
             .child(div().pl(px(LABEL_WIDTH + 12.)).text_xs().text_color(colors.text_faint).child(
-                "Passwords are stored in the macOS Keychain, never in Strata's files. Production connections ask before destructive SQL and will block AI writes.",
+                "Passwords are stored in the macOS Keychain, never in Strata's files. Production connections ask before destructive SQL and will block changes from Ciel.",
             ));
 
         div()

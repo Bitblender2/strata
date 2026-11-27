@@ -153,7 +153,7 @@ impl EventEmitter<AiPanelEvent> for AiPanel {}
 
 impl AiPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextInput::new("Ask about your data, or describe a query…", cx));
+        let input = cx.new(|cx| TextInput::new(format!("Ask {} about your data, or describe a query…", super::ASSISTANT_NAME), cx));
         let subscription = cx.subscribe(&input, |this, input, event: &TextInputEvent, cx| {
             if let TextInputEvent::Submitted(text) = event {
                 let text = text.trim().to_string();
@@ -208,7 +208,7 @@ impl AiPanel {
             return;
         }
         if !super::is_configured(cx) {
-            self.messages.push(Message::note("Choose an AI provider and model first (AI Settings)."));
+            self.messages.push(Message::note("Choose an AI provider and model for Ciel first (AI Settings)."));
             cx.emit(AiPanelEvent::OpenSettings);
             cx.notify();
             return;
@@ -243,7 +243,7 @@ impl AiPanel {
                     if let Some(message) = this.messages.last_mut() {
                         message.database = Some(database.clone());
                     }
-                    let mut system = ai::system_prompt(dialect, &database, &schema);
+                    let mut system = ai::system_prompt(super::ASSISTANT_NAME, dialect, &database, &schema);
                     if use_tools {
                         system.push_str(&super::agent::instructions(access, allow_queries));
                     }
@@ -610,8 +610,8 @@ impl AiPanel {
             Role::User => ("You".to_string(), colors.text_muted),
             Role::Assistant => (
                 match &message.database {
-                    Some(database) => format!("AI · using {database}"),
-                    None => "AI".to_string(),
+                    Some(database) => format!("{} · using {database}", super::ASSISTANT_NAME),
+                    None => super::ASSISTANT_NAME.to_string(),
                 },
                 colors.accent,
             ),
@@ -783,7 +783,7 @@ impl Render for AiPanel {
                         div()
                             .flex()
                             .flex_col()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(colors.text).child("AI Assistant"))
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(colors.text).child(super::ASSISTANT_NAME))
                             .child(div().text_xs().text_color(colors.text_faint).child(provider_label)),
                     )
                     .child(

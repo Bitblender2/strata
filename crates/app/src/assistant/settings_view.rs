@@ -98,7 +98,7 @@ impl AiSettingsView {
     }
 
     pub fn title(&self) -> SharedString {
-        "AI Settings".into()
+        "AI Settings · Ciel".into()
     }
 
     fn check_saved_key(&mut self, cx: &mut Context<Self>) {
@@ -297,7 +297,7 @@ impl Render for AiSettingsView {
             "Runs on your Mac: nothing leaves this computer."
         } else {
             if self.agent_can_query {
-                "Strata sends the provider your question, the SQL in the editor, the relevant table and column names, and (because live data is on) up to 50 rows from each read-only query the AI runs."
+                "Strata sends the provider your question, the SQL in the editor, the relevant table and column names, and (because live data is on) up to 50 rows from each read-only query Ciel runs."
             } else {
                 "Strata sends the provider your question, the SQL in the editor, and the names and types of the relevant tables and columns. Table rows are never sent."
             }
@@ -309,9 +309,9 @@ impl Render for AiSettingsView {
                 .gap_3()
                 .p_6()
                 .max_w(px(680.))
-                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(colors.text).child("AI Settings"))
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(colors.text).child("AI Settings · Ciel"))
                 .child(div().text_sm().text_color(colors.text_muted).child(
-                    "Any service that speaks the OpenAI chat-completions API works: pick a preset or choose Custom and paste its base URL.",
+                    "Choose the model that powers Ciel, Strata's assistant. Any service that speaks the OpenAI chat-completions API works: pick a preset or choose Custom and paste its base URL.",
                 ))
                 .child(self.row("Provider", self.preset_dropdown.clone(), cx))
                 .child(self.row("Base URL", self.base_url.clone(), cx))
@@ -341,7 +341,7 @@ impl Render for AiSettingsView {
                 .when(self.preset.is_azure(), |form| form.child(self.row("API version", self.azure_version.clone(), cx)))
                 .child(self.row(
                     "Live data",
-                    Checkbox::new("ai-agent-query", "Let the AI run read-only queries to answer questions", self.agent_can_query).on_toggle(cx.listener(|this, _, _, cx| {
+                    Checkbox::new("ai-agent-query", "Let Ciel run read-only queries to answer questions", self.agent_can_query).on_toggle(cx.listener(|this, _, _, cx| {
                         this.agent_can_query = !this.agent_can_query;
                         cx.notify();
                     })),

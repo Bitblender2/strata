@@ -27,8 +27,8 @@ A fast, native database manager for PostgreSQL and MySQL, written in Rust with [
 - Query history and saved queries
 - Command palette (⇧⌘P)
 
-**AI assistant** (any OpenAI-compatible provider: OpenAI, OpenRouter, Groq, Together, Azure OpenAI, Ollama, LM Studio, or a custom URL)
-- Ask questions in plain language; the assistant can run read-only queries and shows the results as tables
+**Ciel, the AI assistant** (works with any OpenAI-compatible provider: OpenAI, OpenRouter, Groq, Together, Azure OpenAI, Ollama, LM Studio, or a custom URL)
+- Ask Ciel questions in plain language (⌘K in a query tab); Ciel can run read-only queries and shows the results as tables
 - Write SQL, explain queries, fix errors and suggest optimizations; generated SQL is inserted, never run for you
 - Proposed changes run only after you approve them, with a dry-run row count first
 - Per-connection AI access (off, schema only, read data, propose changes); production connections never allow AI changes

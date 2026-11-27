@@ -20,6 +20,7 @@ pub mod panel_action {
 pub use settings_view::{AiSettingsEvent, AiSettingsView};
 
 pub const API_KEY_ACCOUNT: &str = "ai:api-key";
+pub const ASSISTANT_NAME: &str = "Ciel";
 const RANKED_TABLES: usize = 10;
 const NEIGHBOUR_TABLES: usize = 4;
 const MAX_SCHEMAS: usize = 20;

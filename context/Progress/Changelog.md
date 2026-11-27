@@ -4,6 +4,9 @@ tags: [log]
 ---
 # Changelog
 
+## 2026-11-28 (assistant named Ciel)
+- The AI assistant is now **Ciel**: panel title, reply labels ("Ciel · using <database>"), ✦ Ciel button, Fix with Ciel / Ask Ciel to optimize, connection-form texts, AI Settings · Ciel, system prompt and README.
+
 ## 2026-11-28 (Phase 7 complete)
 - Per-connection AI access (migration 3) and access-aware tools; production/read-only connections never allow AI changes.
 - `propose_change`: dry-run row count (transaction rolled back) and Approve & run / Reject cards.

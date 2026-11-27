@@ -501,7 +501,7 @@ impl Workspace {
             Command { label: "New Query Tab", shortcut: "⌘T", action: Box::new(NewQueryTab) },
             Command { label: "New Connection", shortcut: "⌘N", action: Box::new(NewConnection) },
             Command { label: "Query History", shortcut: "⌘Y", action: Box::new(OpenHistory) },
-            Command { label: "AI Settings", shortcut: "", action: Box::new(OpenAiSettings) },
+            Command { label: "AI Settings (Ciel)", shortcut: "", action: Box::new(OpenAiSettings) },
             Command { label: "Toggle Sidebar", shortcut: "⌘B", action: Box::new(ToggleSidebar) },
             Command { label: "Toggle Light/Dark Theme", shortcut: "⇧⌘L", action: Box::new(ToggleTheme) },
             Command { label: "Close Tab", shortcut: "⌘W", action: Box::new(CloseTab) },

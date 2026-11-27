@@ -18,9 +18,9 @@ impl AssistTask {
     }
 }
 
-pub fn system_prompt(dialect: &str, database: &str, schema_context: &str) -> String {
+pub fn system_prompt(assistant: &str, dialect: &str, database: &str, schema_context: &str) -> String {
     format!(
-        "You are the SQL assistant inside Strata, a database client. The user is connected to a {dialect} database named \"{database}\".\n\
+        "You are {assistant}, the SQL assistant inside Strata, a database client. The user is connected to a {dialect} database named \"{database}\".\n\
 Rules:\n\
 - Use only the tables and columns listed in the schema below. If something the user asks for isn't there, say so instead of guessing.\n\
 - Write SQL for {dialect}. Put every SQL query in its own ```sql fenced block.\n\
@@ -87,7 +87,8 @@ mod tests {
 
     #[test]
     fn prompts_carry_dialect_schema_and_task() {
-        let system = system_prompt("PostgreSQL", "shop", "table public.users (id integer PK)");
+        let system = system_prompt("Ciel", "PostgreSQL", "shop", "table public.users (id integer PK)");
+        assert!(system.starts_with("You are Ciel, the SQL assistant"));
         assert!(system.contains("PostgreSQL database named \"shop\""));
         assert!(system.contains("table public.users"));
         let fix = task_prompt(&AssistTask::Fix { sql: "SELEC 1".into(), error: "syntax error".into() });
