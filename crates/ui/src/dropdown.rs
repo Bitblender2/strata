@@ -39,6 +39,13 @@ impl Dropdown {
         }
     }
 
+    pub fn set_selected(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.options.len() && index != self.selected {
+            self.selected = index;
+            cx.notify();
+        }
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         if self.open {
             self.open = false;

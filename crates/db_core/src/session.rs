@@ -64,6 +64,8 @@ pub trait DatabaseSession: Send + Sync {
 
     fn open_transaction(&self, database: Option<String>) -> BoxFuture<'_, Result<Arc<dyn TransactionSession>>>;
 
+    fn query_read_only(&self, database: Option<String>, sql: String, row_limit: u32) -> BoxFuture<'_, Result<StatementResult>>;
+
     fn server_activity(&self) -> BoxFuture<'_, Result<ServerActivity>>;
 
     fn terminate(&self, session_id: i64, query_only: bool) -> BoxFuture<'_, Result<()>>;

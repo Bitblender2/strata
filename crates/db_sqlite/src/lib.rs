@@ -462,6 +462,20 @@ impl DatabaseSession for SqliteSession {
         })
     }
 
+    fn query_read_only(&self, _database: Option<String>, sql: String, row_limit: u32) -> BoxFuture<'_, Result<StatementResult>> {
+        Box::pin(async move {
+            let mut connection = self.pool.acquire().await?;
+            run_plain(&mut connection, "PRAGMA query_only = ON").await?;
+            let started = std::time::Instant::now();
+            let outcome = run_statement(&mut connection, &sql, row_limit).await;
+            let elapsed = started.elapsed();
+            if run_plain(&mut connection, "PRAGMA query_only = OFF").await.is_err() {
+                connection.close_on_drop();
+            }
+            Ok(StatementResult { index: 0, sql, outcome, elapsed })
+        })
+    }
+
     fn server_activity(&self) -> BoxFuture<'_, Result<ServerActivity>> {
         Box::pin(async move { bail!("SQLite is a file, so it has no server sessions to monitor") })
     }
@@ -568,6 +582,12 @@ mod tests {
         transaction.execute(vec!["DELETE FROM books".into()], 10, ExecutionHandle::default()).await.unwrap();
         transaction.rollback().await.unwrap();
         assert_eq!(session.count_rows("main".into(), "main".into(), "books".into(), vec![], None).await.unwrap(), 2);
+
+        let blocked = session.query_read_only(None, "DELETE FROM books".into(), 10).await.unwrap();
+        assert!(blocked.outcome.is_err());
+        assert_eq!(session.count_rows("main".into(), "main".into(), "books".into(), vec![], None).await.unwrap(), 2);
+        let read = session.query_read_only(None, "SELECT count(*) FROM books".into(), 10).await.unwrap();
+        assert!(read.outcome.is_ok());
 
         session.close().await;
         std::fs::remove_file(&path).ok();

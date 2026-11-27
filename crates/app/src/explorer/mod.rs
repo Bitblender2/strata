@@ -131,6 +131,17 @@ impl Explorer {
         self.connections.iter().any(|config| config.id == id).then(|| id.to_string())
     }
 
+    pub fn selected_database(&self) -> Option<String> {
+        let selected = self.selected.as_ref()?;
+        let mut parts = selected.split('/');
+        let connection = parts.next()?;
+        let database = parts.next()?;
+        self.connections
+            .iter()
+            .any(|config| config.id == connection && !config.driver.is_file_based())
+            .then(|| database.to_string())
+    }
+
     pub fn connected_count(&self) -> usize {
         self.sessions
             .values()

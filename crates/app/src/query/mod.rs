@@ -95,6 +95,8 @@ pub struct QueryTab {
     databases: Vec<String>,
     database: Option<String>,
     database_dropdown: Option<Entity<Dropdown>>,
+    ai_database_dropdown: Option<Entity<Dropdown>>,
+    database_offset: usize,
     editor: Entity<SqlEditor>,
     results: Vec<ResultTab>,
     active_result: usize,
@@ -131,11 +133,20 @@ impl QueryTab {
     pub fn new(explorer: Entity<Explorer>, options: QueryTabOptions, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| SqlEditor::new(options.sql.clone(), cx));
         let connections: Vec<ConnectionConfig> = explorer.read(cx).connections().to_vec();
+        let explicit_connection = options.connection_id.is_some();
         let connection_id = options
             .connection_id
+            .clone()
             .filter(|id| connections.iter().any(|config| &config.id == id))
             .or_else(|| explorer.read(cx).selected_connection())
             .or_else(|| connections.first().map(|config| config.id.clone()));
+        let sidebar_database = (!explicit_connection && connection_id == explorer.read(cx).selected_connection())
+            .then(|| explorer.read(cx).selected_database())
+            .flatten();
+        let options = QueryTabOptions {
+            database: options.database.or(sidebar_database),
+            ..options
+        };
         let connection_options: Vec<ConnectionId> = connections.iter().map(|config| config.id.clone()).collect();
         let selected = connection_id
             .as_ref()
@@ -172,6 +183,8 @@ impl QueryTab {
             databases: Vec::new(),
             database: None,
             database_dropdown: None,
+            ai_database_dropdown: None,
+            database_offset: 0,
             editor,
             results: Vec::new(),
             active_result: 0,
@@ -265,11 +278,11 @@ impl QueryTab {
     fn run_ai(&mut self, action: crate::assistant::panel_action::QuickAction, window: &mut Window, cx: &mut Context<Self>) {
         use crate::assistant::panel_action::QuickAction;
         self.ai_open = true;
-        let Some(context) = self.assist_context(cx) else {
+        if self.assist_context(cx).is_none() {
             cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Connect to a database first so the AI can see its schema".into()));
             cx.notify();
             return;
-        };
+        }
         let statement = self.current_statement(cx);
         let editor_text = self.editor.read(cx).text().to_string();
         let task = match action {
@@ -280,6 +293,9 @@ impl QueryTab {
                     cx.notify();
                     return;
                 };
+                if let Some(named) = self.database_named_in(&question).filter(|named| Some(named) != self.database.as_ref()) {
+                    self.choose_database(&named, cx);
+                }
                 if action == QuickAction::Ask { ai::AssistTask::Chat(question) } else { ai::AssistTask::GenerateSql(question) }
             }
             QuickAction::Explain if statement.trim().is_empty() => {
@@ -303,6 +319,17 @@ impl QueryTab {
                 plan: self.last_plan.clone(),
             },
         };
+        let Some(context) = self.assist_context(cx) else { return };
+        if context.database.is_none() && context.session.driver() == DriverKind::MySql {
+            self.ai_panel.update(cx, |panel, cx| {
+                panel.show_notice(
+                    "Choose which database to ask about in “Asking about” above, or name it in your question (for example “in nyasa_hms_dev”).".into(),
+                    cx,
+                )
+            });
+            cx.notify();
+            return;
+        }
         self.ai_panel.update(cx, |panel, cx| panel.ask(task, context, editor_text, cx));
         cx.notify();
     }
@@ -377,6 +404,7 @@ impl QueryTab {
         self.connection_id = Some(id.clone());
         self.databases.clear();
         self.database_dropdown = None;
+        self.ai_database_dropdown = None;
         self.database = database.or_else(|| self.config(cx).and_then(|config| config.database));
         self.schema = SchemaCache::default();
         self.schema_loaded_for = None;
@@ -453,18 +481,44 @@ impl QueryTab {
             .as_ref()
             .and_then(|database| databases.iter().position(|candidate| candidate == database))
             .map_or(0, |index| index + offset);
-        let picker = dropdown(cx, options, selected, 180.);
-        self._subscriptions.push(cx.subscribe(&picker, move |this, _, event: &DropdownEvent, cx| {
-            let DropdownEvent::Changed(index) = event;
-            this.abandon_transaction(cx);
-            this.database = index.checked_sub(offset).and_then(|index| this.databases.get(index).cloned());
-            this.schema = SchemaCache::default();
-            this.schema_loaded_for = None;
-            cx.notify();
-        }));
+        let picker = dropdown(cx, options.clone(), selected, 180.);
+        let ai_picker = dropdown(cx, options, selected, 220.);
+        for entity in [&picker, &ai_picker] {
+            self._subscriptions.push(cx.subscribe(entity, move |this, _, event: &DropdownEvent, cx| {
+                let DropdownEvent::Changed(index) = event;
+                this.choose_database_index(*index, cx);
+            }));
+        }
         self.databases = databases;
+        self.database_offset = offset;
         self.database_dropdown = Some(picker);
+        self.ai_database_dropdown = Some(ai_picker);
         cx.notify();
+    }
+
+    fn choose_database_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let chosen = index.checked_sub(self.database_offset).and_then(|index| self.databases.get(index).cloned());
+        if chosen == self.database {
+            return;
+        }
+        self.abandon_transaction(cx);
+        self.database = chosen;
+        self.schema = SchemaCache::default();
+        self.schema_loaded_for = None;
+        for picker in [&self.database_dropdown, &self.ai_database_dropdown].into_iter().flatten() {
+            picker.update(cx, |picker, cx| picker.set_selected(index, cx));
+        }
+        cx.notify();
+    }
+
+    fn choose_database(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(position) = self.databases.iter().position(|candidate| candidate == name) {
+            self.choose_database_index(position + self.database_offset, cx);
+        }
+    }
+
+    fn database_named_in(&self, question: &str) -> Option<String> {
+        database_named_in(&self.databases, question)
     }
 
     fn handle_editor_event(&mut self, _: &Entity<SqlEditor>, event: &EditorEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1263,6 +1317,16 @@ impl QueryTab {
     }
 }
 
+fn database_named_in(databases: &[String], question: &str) -> Option<String> {
+    let words: Vec<String> = question
+        .split(|character: char| !character.is_alphanumeric() && character != '_' && character != '-')
+        .map(str::to_lowercase)
+        .collect();
+    let mut candidates: Vec<&String> = databases.iter().filter(|name| words.contains(&name.to_lowercase())).collect();
+    candidates.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    candidates.first().map(|name| name.to_string())
+}
+
 fn render_plan(root: &plan::PlanNode, analyzed: bool, cx: &App) -> gpui::AnyElement {
     let colors = cx.theme().colors;
     let mono = cx.theme().mono_font.clone();
@@ -1392,7 +1456,34 @@ impl Render for QueryTab {
                             )
                             .child(div().flex_1().min_h_0().child(self.render_results(cx))),
                     )
-                    .when(self.ai_open, |row| row.child(div().w(px(400.)).flex_none().h_full().child(self.ai_panel.clone()))),
+                    .when(self.ai_open, |row| {
+                        row.child(
+                            div()
+                                .w(px(400.))
+                                .flex_none()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .px_3()
+                                        .py_2()
+                                        .bg(colors.panel)
+                                        .border_l_1()
+                                        .border_b_1()
+                                        .border_color(colors.border)
+                                        .child(div().text_xs().text_color(colors.text_muted).child("Asking about"))
+                                        .children(self.ai_database_dropdown.clone())
+                                        .when(self.ai_database_dropdown.is_none(), |header| {
+                                            header.child(div().text_xs().text_color(colors.text_faint).child("connecting…"))
+                                        }),
+                                )
+                                .child(div().flex_1().min_h_0().child(self.ai_panel.clone())),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1421,6 +1512,15 @@ mod tests {
                 (statement, sql)
             })
             .collect()
+    }
+
+    #[test]
+    fn finds_a_database_named_in_a_question() {
+        let databases: Vec<String> = ["nyasa_hms_dev", "nyasa_msms_dev", "evently", "mysql"].iter().map(|name| name.to_string()).collect();
+        assert_eq!(database_named_in(&databases, "How many patients are in nyasa_hms_dev?").as_deref(), Some("nyasa_hms_dev"));
+        assert_eq!(database_named_in(&databases, "list events in EVENTLY please").as_deref(), Some("evently"));
+        assert_eq!(database_named_in(&databases, "how many users are there"), None);
+        assert_eq!(database_named_in(&databases, "the nyasa project"), None);
     }
 
     #[test]

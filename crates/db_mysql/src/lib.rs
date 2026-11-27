@@ -577,6 +577,26 @@ impl DatabaseSession for MySqlSession {
         })
     }
 
+    fn query_read_only(&self, database: Option<String>, sql: String, row_limit: u32) -> BoxFuture<'_, Result<StatementResult>> {
+        Box::pin(async move {
+            let mut connection = self.pool.acquire().await?;
+            run_text(&mut connection, "SET SESSION MAX_EXECUTION_TIME = 15000").await?;
+            if let Some(database) = database.filter(|database| !database.is_empty()) {
+                run_text(&mut connection, &format!("USE {}", quote_identifier(&database))).await?;
+            }
+            run_text(&mut connection, "START TRANSACTION READ ONLY").await?;
+            let started = std::time::Instant::now();
+            let outcome = run_mysql_statement(&mut connection, &sql, row_limit).await;
+            let elapsed = started.elapsed();
+            let cleaned = run_text(&mut connection, "ROLLBACK").await.is_ok()
+                && run_text(&mut connection, "SET SESSION MAX_EXECUTION_TIME = 0").await.is_ok();
+            if !cleaned {
+                connection.close_on_drop();
+            }
+            Ok(StatementResult { index: 0, sql, outcome, elapsed })
+        })
+    }
+
     fn server_activity(&self) -> BoxFuture<'_, Result<ServerActivity>> {
         Box::pin(async move {
             let sessions = text_page(&sqlx::query(queries::ACTIVITY).fetch_all(&self.pool).await?)?;
@@ -679,6 +699,14 @@ mod tests {
         let transaction = session.open_transaction(Some(database.clone())).await.unwrap();
         transaction.execute(vec!["INSERT INTO items (name) VALUES ('ghost')".into()], 10, ExecutionHandle::default()).await.unwrap();
         transaction.rollback().await.unwrap();
+        assert_eq!(session.count_rows(database.clone(), database.clone(), "items".into(), vec![], None).await.unwrap(), 1);
+        let read = session.query_read_only(Some(database.clone()), "SELECT name FROM items".into(), 10).await.unwrap();
+        assert!(matches!(read.outcome, Ok(StatementOutcome::Rows { .. })));
+        let write = session
+            .query_read_only(Some(database.clone()), "INSERT INTO items (name) VALUES ('nope')".into(), 10)
+            .await
+            .unwrap();
+        assert!(write.outcome.unwrap_err().message.to_lowercase().contains("read only"));
         assert_eq!(session.count_rows(database.clone(), database.clone(), "items".into(), vec![], None).await.unwrap(), 1);
         session.run_ddl(String::new(), vec!["DROP DATABASE strata_test".into()]).await.unwrap();
     }

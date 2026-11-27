@@ -635,6 +635,23 @@ impl DatabaseSession for PostgresSession {
         })
     }
 
+    fn query_read_only(&self, database: Option<String>, sql: String, row_limit: u32) -> BoxFuture<'_, Result<StatementResult>> {
+        Box::pin(async move {
+            let database = database.unwrap_or_else(|| self.default_database.clone());
+            let pool = self.pool(&database).await?;
+            let mut connection = pool.acquire().await?;
+            run_raw(&mut connection, "BEGIN READ ONLY").await?;
+            run_raw(&mut connection, "SET LOCAL statement_timeout = '15s'").await?;
+            let started = std::time::Instant::now();
+            let outcome = run_pg_statement(&mut connection, &sql, row_limit).await;
+            let elapsed = started.elapsed();
+            if run_raw(&mut connection, "ROLLBACK").await.is_err() {
+                connection.close_on_drop();
+            }
+            Ok(StatementResult { index: 0, sql, outcome, elapsed })
+        })
+    }
+
     fn server_activity(&self) -> BoxFuture<'_, Result<ServerActivity>> {
         Box::pin(async move {
             let pool = self.pool(&self.default_database).await?;
@@ -911,6 +928,15 @@ mod tests {
         assert!(!activity.sessions.rows.is_empty());
         let roles = session.list_roles().await.unwrap();
         assert!(roles.rows.iter().any(|row| row[0].as_deref() == Some("postgres")));
+        let read = session.query_read_only(None, "SELECT 1 AS one".into(), 10).await.unwrap();
+        assert!(matches!(read.outcome, Ok(StatementOutcome::Rows { .. })));
+        let write = session.query_read_only(None, "CREATE TABLE strata_should_not_exist (x int)".into(), 10).await.unwrap();
+        assert!(write.outcome.unwrap_err().message.contains("read-only"));
+        let sneaky = session
+            .query_read_only(None, "WITH t AS (SELECT 1) SELECT * FROM t; ".into(), 10)
+            .await
+            .unwrap();
+        assert!(sneaky.outcome.is_ok());
         let grants = session.role_grants("postgres".into()).await.unwrap();
         assert!(grants.iter().any(|grant| grant.starts_with("postgres: ")), "{grants:?}");
         session.close().await;

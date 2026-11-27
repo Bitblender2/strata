@@ -4,6 +4,13 @@ tags: [log]
 ---
 # Changelog
 
+## 2026-11-28 (agent: read-only queries)
+- AI panel runs read-only queries itself and shows results as tables; step cards with SQL and Open in editor.
+- Two-layer read-only safety (`sql_lang::read_only_violation` + driver `query_read_only`), live-tested to refuse writes on all three databases.
+- *Asking about* database picker in the AI panel, synced with the query tab; database inferred from the question; no silent guessing on MySQL; ⌘T uses the database selected in the sidebar.
+- AI Settings: *Live data* switch.
+- 87 tests pass, plus live agent test (correct answer from real data).
+
 ## 2026-11-28 (Phase 6 complete)
 - New `ai` crate (OpenAI-compatible streaming client, presets, schema context, prompts).
 - AI Settings tab; AI panel in query tabs with chat, Write SQL, Explain, Fix error, Optimize; Fix with AI on errors; Ask AI to optimize on plans.

@@ -2,7 +2,7 @@ use ai::{ChatMessage, ChatRequest, ProviderConfig, ProviderPreset};
 use gpui::{App, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription, Window, div, prelude::*, px};
 use settings::{AiSettings, AppSettings};
 use theme::ActiveTheme;
-use ui::{Button, ButtonVariant, Dropdown, DropdownEvent, TextInput, ToastKind, dropdown};
+use ui::{Button, ButtonVariant, Checkbox, Dropdown, DropdownEvent, TextInput, ToastKind, dropdown};
 
 use super::API_KEY_ACCOUNT;
 
@@ -31,6 +31,8 @@ pub struct AiSettingsView {
     azure_version: Entity<TextInput>,
     context_chars: Entity<TextInput>,
     has_saved_key: bool,
+    agent_can_query: bool,
+    max_agent_steps: u32,
     status: Status,
     _subscriptions: Vec<Subscription>,
 }
@@ -86,6 +88,8 @@ impl AiSettingsView {
             azure_version,
             context_chars,
             has_saved_key: false,
+            agent_can_query: current.agent_can_query,
+            max_agent_steps: current.max_agent_steps,
             status: Status::Idle,
             _subscriptions: subscriptions,
         };
@@ -123,6 +127,8 @@ impl AiSettingsView {
             temperature: text(&self.temperature).parse().unwrap_or(defaults.temperature),
             azure_api_version: Some(text(&self.azure_version)).filter(|value| !value.is_empty()).unwrap_or(defaults.azure_api_version),
             max_context_chars: text(&self.context_chars).parse().unwrap_or(defaults.max_context_chars),
+            agent_can_query: self.agent_can_query,
+            max_agent_steps: self.max_agent_steps,
         }
     }
 
@@ -290,7 +296,11 @@ impl Render for AiSettingsView {
         let privacy = if self.preset.is_local() {
             "Runs on your Mac: nothing leaves this computer."
         } else {
-            "Strata sends the provider your question, the SQL in the editor, and the names and types of the relevant tables and columns. Table rows are never sent."
+            if self.agent_can_query {
+                "Strata sends the provider your question, the SQL in the editor, the relevant table and column names, and (because live data is on) up to 50 rows from each read-only query the AI runs."
+            } else {
+                "Strata sends the provider your question, the SQL in the editor, and the names and types of the relevant tables and columns. Table rows are never sent."
+            }
         };
         div().id("ai-settings").size_full().overflow_y_scroll().child(
             div()
@@ -329,6 +339,17 @@ impl Render for AiSettingsView {
                     ))
                 })
                 .when(self.preset.is_azure(), |form| form.child(self.row("API version", self.azure_version.clone(), cx)))
+                .child(self.row(
+                    "Live data",
+                    Checkbox::new("ai-agent-query", "Let the AI run read-only queries to answer questions", self.agent_can_query).on_toggle(cx.listener(|this, _, _, cx| {
+                        this.agent_can_query = !this.agent_can_query;
+                        cx.notify();
+                    })),
+                    cx,
+                ))
+                .child(div().pl(px(LABEL_WIDTH + 12.)).text_xs().text_color(colors.text_faint).child(
+                    "Queries run in a read-only transaction with a 15 s timeout, and anything that could change data is refused. Up to 50 rows of each result are sent to the AI provider.",
+                ))
                 .child(self.row("Temperature", self.temperature.clone(), cx))
                 .child(self.row("Schema budget", self.context_chars.clone(), cx))
                 .child(div().pl(px(LABEL_WIDTH + 12.)).text_xs().text_color(colors.text_faint).child(

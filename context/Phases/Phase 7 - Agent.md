@@ -1,7 +1,7 @@
 ---
 type: phase
 phase: 7
-status: next
+status: in-progress
 tags: [phase]
 ---
 # Phase 7 — Agent
@@ -29,6 +29,11 @@ tags: [phase]
 - Demo recorded and notes added below
 
 ## Notes
-- 
+- Started at the user's request: the AI panel now runs an agent loop. Tools: `list_tables`, `describe_table`, `run_query` (read-only). Each step shows as a card; queries show their SQL, a results grid (up to 500 rows) and *Open in editor*.
+- Up to 8 steps per question; Stop works between steps; providers that reject tools fall back to plain answers.
+- AI Settings → *Live data* switch (on by default) controls whether queries may run; when on, up to 50 rows per query go to the provider.
+- The panel has its own *Asking about* database picker synced with the query tab; a database named in the question is picked automatically; MySQL never guesses a database.
+- Verified live: the model ran `SELECT COUNT(*)` on local MySQL and answered with the correct count.
+- Still to do: `propose_write` with approval, production write blocking, per-connection permissions, MCP.
 
 Back to [[Roadmap]]

@@ -2,10 +2,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ai::{AssistTask, ChatMessage, ChatRequest, StreamEvent};
+use grid::{ColumnSpec, DataGrid};
 use db_core::DatabaseSession;
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, ScrollHandle, SharedString,
-    Subscription, Task, Window, div, prelude::*,
+    Subscription, Task, Window, div, prelude::*, px,
 };
 use settings::AppSettings;
 use theme::ActiveTheme;
@@ -44,9 +45,48 @@ enum Role {
     Error,
 }
 
+struct Step {
+    title: SharedString,
+    sql: Option<String>,
+    error: Option<SharedString>,
+    grid: Option<Entity<DataGrid>>,
+    row_count: usize,
+    running: bool,
+}
+
+impl Step {
+    fn running(label: &str) -> Self {
+        Self {
+            title: label.to_string().into(),
+            sql: None,
+            error: None,
+            grid: None,
+            row_count: 0,
+            running: true,
+        }
+    }
+}
+
 struct Message {
     role: Role,
     text: String,
+    database: Option<String>,
+    steps: Vec<Step>,
+}
+
+impl Message {
+    fn new(role: Role, text: String) -> Self {
+        Self {
+            role,
+            text,
+            database: None,
+            steps: Vec::new(),
+        }
+    }
+
+    fn note(text: &str) -> Self {
+        Self::new(Role::Error, text.to_string())
+    }
 }
 
 enum Segment {
@@ -92,6 +132,7 @@ pub struct AiPanel {
     cancel: Option<Arc<AtomicBool>>,
     scroll: ScrollHandle,
     pending_question: Option<String>,
+    tools_unsupported: bool,
     _stream: Option<Task<()>>,
     _subscription: Subscription,
 }
@@ -122,6 +163,7 @@ impl AiPanel {
             _stream: None,
             _subscription: subscription,
             pending_question: None,
+            tools_unsupported: false,
         }
     }
 
@@ -154,22 +196,13 @@ impl AiPanel {
             return;
         }
         if !super::is_configured(cx) {
-            self.messages.push(Message {
-                role: Role::Error,
-                text: "Choose an AI provider and model first (AI Settings).".into(),
-            });
+            self.messages.push(Message::note("Choose an AI provider and model first (AI Settings)."));
             cx.emit(AiPanelEvent::OpenSettings);
             cx.notify();
             return;
         }
-        self.messages.push(Message {
-            role: Role::User,
-            text: task.label(),
-        });
-        self.messages.push(Message {
-            role: Role::Assistant,
-            text: String::new(),
-        });
+        self.messages.push(Message::new(Role::User, task.label()));
+        self.messages.push(Message::new(Role::Assistant, String::new()));
         self.status = Some("Reading your schema…".into());
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
@@ -177,17 +210,30 @@ impl AiPanel {
             AssistTask::Chat(text) | AssistTask::GenerateSql(text) => text.clone(),
             other => other.label(),
         };
-        let budget = cx.settings().ai.max_context_chars.clamp(2_000, 60_000);
+        let ai_settings = cx.settings().ai.clone();
+        let budget = ai_settings.max_context_chars.clamp(2_000, 60_000);
+        let allow_queries = ai_settings.agent_can_query;
+        let max_steps = ai_settings.max_agent_steps.clamp(1, 20) as usize;
+        let use_tools = !self.tools_unsupported;
         let session = context.session.clone();
         let database = context.database.clone();
         let sql_for_context = current_sql.clone();
         let context_task = db_runtime::spawn(cx, async move { super::gather_context(session, database, question, sql_for_context, budget).await });
         let dialect = context.dialect;
+        let session = context.session.clone();
         self._stream = Some(cx.spawn(async move |this, cx| {
             let gathered = context_task.await;
-            let Ok(Some((mut receiver, chat_task))) = this.update(cx, |this, cx| match gathered {
+            let Ok(Some((mut messages, database))) = this.update(cx, |this, cx| match gathered {
                 Ok((schema, database)) => {
-                    let mut messages = vec![ChatMessage::System(ai::system_prompt(dialect, &database, &schema))];
+                    tracing::info!("ai context from database {database}: {} characters", schema.len());
+                    if let Some(message) = this.messages.last_mut() {
+                        message.database = Some(database.clone());
+                    }
+                    let mut system = ai::system_prompt(dialect, &database, &schema);
+                    if use_tools {
+                        system.push_str(super::agent::AGENT_INSTRUCTIONS);
+                    }
+                    let mut messages = vec![ChatMessage::System(system)];
                     let start = this.history.len().saturating_sub(HISTORY_MESSAGES);
                     messages.extend(this.history[start..].iter().cloned());
                     let prompt = ai::task_prompt(&task);
@@ -200,8 +246,7 @@ impl AiPanel {
                     messages.push(ChatMessage::User(prompt));
                     this.status = Some("Thinking…".into());
                     cx.notify();
-                    let request = ChatRequest { messages, tools: Vec::new() };
-                    Some(super::stream(cx, request, cancel.clone()))
+                    Some((messages, database))
                 }
                 Err(error) => {
                     this.fail(format!("Couldn't read the schema: {error:#}"), cx);
@@ -210,51 +255,182 @@ impl AiPanel {
             }) else {
                 return;
             };
-            while let Some(event) = receiver.recv().await {
-                if let StreamEvent::Text(text) = event {
-                    let updated = this.update(cx, |this, cx| {
-                        this.status = None;
-                        if let Some(message) = this.messages.last_mut() {
-                            message.text.push_str(&text);
+            let mut tools_enabled = use_tools;
+            for step in 0..max_steps {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let tools = if tools_enabled { super::agent::tools() } else { Vec::new() };
+                let request = ChatRequest {
+                    messages: messages.clone(),
+                    tools,
+                };
+                let Ok((mut receiver, chat_task)) = this.update(cx, |_, cx| super::stream(cx, request, cancel.clone())) else {
+                    return;
+                };
+                while let Some(event) = receiver.recv().await {
+                    let update = this.update(cx, |this, cx| {
+                        match event {
+                            StreamEvent::Text(text) => {
+                                this.status = None;
+                                if let Some(message) = this.messages.last_mut() {
+                                    message.text.push_str(&text);
+                                }
+                            }
+                            StreamEvent::ToolCallProgress { name, .. } => {
+                                this.status = Some(format!("Preparing {name}…").into());
+                            }
                         }
                         this.scroll.scroll_to_bottom();
                         cx.notify();
                     });
-                    if updated.is_err() {
+                    if update.is_err() {
                         return;
                     }
                 }
-            }
-            let result = chat_task.await;
-            this.update(cx, |this, cx| {
-                this.cancel = None;
-                this.status = None;
-                match result {
-                    Ok(result) => {
-                        tracing::info!(
-                            "ai reply finished: {} characters, {} sql blocks",
-                            result.content.chars().count(),
-                            ai::extract_sql_blocks(&result.content).len()
-                        );
-                        if let Some(message) = this.messages.last_mut()
-                            && message.text.is_empty()
-                        {
-                            message.text = if result.content.is_empty() { "(no answer)".into() } else { result.content.clone() };
-                        }
-                        this.history.push(ChatMessage::Assistant {
-                            content: result.content,
-                            tool_calls: Vec::new(),
-                        });
+                let result = match chat_task.await {
+                    Ok(result) => result,
+                    Err(error) if tools_enabled && step == 0 && format!("{error:#}").to_lowercase().contains("tool") => {
+                        tracing::warn!("provider rejected tools, retrying without them: {error:#}");
+                        tools_enabled = false;
+                        this.update(cx, |this, cx| {
+                            this.tools_unsupported = true;
+                            this.status = Some("This model can't run tools; answering without live data…".into());
+                            cx.notify();
+                        })
+                        .ok();
+                        continue;
                     }
                     Err(error) => {
                         tracing::warn!("ai request failed: {error:#}");
-                        this.fail(format!("{error:#}"), cx);
+                        this.update(cx, |this, cx| this.fail(format!("{error:#}"), cx)).ok();
+                        return;
                     }
+                };
+                let assistant = ChatMessage::Assistant {
+                    content: result.content.clone(),
+                    tool_calls: result.tool_calls.clone(),
+                };
+                messages.push(assistant.clone());
+                this.update(cx, |this, _| this.history.push(assistant)).ok();
+                if result.tool_calls.is_empty() {
+                    tracing::info!(
+                        "ai reply finished after {} steps: {} characters, {} sql blocks",
+                        step + 1,
+                        result.content.chars().count(),
+                        ai::extract_sql_blocks(&result.content).len()
+                    );
+                    this.update(cx, |this, cx| {
+                        if let Some(message) = this.messages.last_mut()
+                            && message.text.is_empty()
+                            && message.steps.is_empty()
+                        {
+                            message.text = "(no answer)".into();
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                    break;
+                }
+                for call in result.tool_calls {
+                    let label = match call.name.as_str() {
+                        "run_query" => "Running a read-only query…",
+                        "describe_table" => "Reading a table's structure…",
+                        "list_tables" => "Listing tables…",
+                        _ => "Working…",
+                    };
+                    let Ok(step_index) = this.update(cx, |this, cx| {
+                        this.status = Some(label.into());
+                        let index = this.messages.last().map_or(0, |message| message.steps.len());
+                        if let Some(message) = this.messages.last_mut() {
+                            message.steps.push(Step::running(label));
+                        }
+                        cx.notify();
+                        index
+                    }) else {
+                        return;
+                    };
+                    let tool_session = session.clone();
+                    let tool_database = database.clone();
+                    let name = call.name.clone();
+                    let arguments = call.arguments.clone();
+                    let Ok(tool_task) = this.update(cx, |_, cx| {
+                        db_runtime::spawn(cx, async move {
+                            Ok(super::agent::execute(tool_session, tool_database, name, arguments, allow_queries).await)
+                        })
+                    }) else {
+                        return;
+                    };
+                    let outcome = match tool_task.await {
+                        Ok(outcome) => outcome,
+                        Err(error) => super::agent::ToolOutcome {
+                            for_model: format!("Error: {error:#}"),
+                            display: super::agent::ToolDisplay {
+                                title: "Tool failed".into(),
+                                sql: None,
+                                page: None,
+                                error: Some(format!("{error:#}")),
+                            },
+                        },
+                    };
+                    messages.push(ChatMessage::Tool {
+                        call_id: call.id.clone(),
+                        content: outcome.for_model.clone(),
+                    });
+                    this.update(cx, |this, cx| {
+                        this.history.push(ChatMessage::Tool {
+                            call_id: call.id.clone(),
+                            content: outcome.for_model.clone(),
+                        });
+                        let grid = outcome.display.page.as_ref().filter(|page| !page.columns.is_empty()).map(|page| {
+                            let grid = cx.new(DataGrid::new);
+                            let specs = page.columns.iter().map(|name| ColumnSpec { name: name.clone(), data_type: String::new() }).collect();
+                            let rows = page.rows.clone();
+                            grid.update(cx, |grid, cx| grid.set_data(specs, rows, 1, cx));
+                            grid
+                        });
+                        if let Some(step) = this.messages.last_mut().and_then(|message| message.steps.get_mut(step_index)) {
+                            step.title = outcome.display.title.clone().into();
+                            step.sql = outcome.display.sql.clone();
+                            step.error = outcome.display.error.clone().map(Into::into);
+                            step.grid = grid;
+                            step.row_count = outcome.display.page.as_ref().map_or(0, |page| page.rows.len());
+                            step.running = false;
+                        }
+                        this.status = Some("Thinking…".into());
+                        this.scroll.scroll_to_bottom();
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                this.update(cx, |this, cx| {
+                    this.messages.push(Message::new(Role::Assistant, String::new()));
+                    cx.notify();
+                })
+                .ok();
+                if step + 1 == max_steps {
+                    this.update(cx, |this, cx| {
+                        this.messages.push(Message::note("Stopped after the step limit. Ask a follow-up to continue."));
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.cancel = None;
+                this.status = None;
+                if this.messages.last().is_some_and(|message| message.role == Role::Assistant && message.text.is_empty() && message.steps.is_empty()) {
+                    this.messages.pop();
                 }
                 cx.notify();
             })
             .ok();
         }));
+        cx.notify();
+    }
+
+    pub fn show_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        self.messages.push(Message::new(Role::Error, message));
         cx.notify();
     }
 
@@ -264,7 +440,7 @@ impl AiPanel {
         if self.messages.last().is_some_and(|last| last.role == Role::Assistant && last.text.is_empty()) {
             self.messages.pop();
         }
-        self.messages.push(Message { role: Role::Error, text: message });
+        self.messages.push(Message::new(Role::Error, message));
         cx.notify();
     }
 
@@ -288,9 +464,15 @@ impl AiPanel {
         let colors = cx.theme().colors;
         let mono = cx.theme().mono_font.clone();
         let (label, tint) = match message.role {
-            Role::User => ("You", colors.text_muted),
-            Role::Assistant => ("AI", colors.accent),
-            Role::Error => ("Error", colors.danger),
+            Role::User => ("You".to_string(), colors.text_muted),
+            Role::Assistant => (
+                match &message.database {
+                    Some(database) => format!("AI · using {database}"),
+                    None => "AI".to_string(),
+                },
+                colors.accent,
+            ),
+            Role::Error => ("Note".to_string(), colors.danger),
         };
         let body: Vec<gpui::AnyElement> = if message.role == Role::Assistant {
             segments(&message.text)
@@ -341,6 +523,52 @@ impl AiPanel {
         } else {
             vec![div().text_sm().text_color(if message.role == Role::Error { colors.danger } else { colors.text }).child(message.text.clone()).into_any_element()]
         };
+        let steps: Vec<gpui::AnyElement> = message
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(position, step)| {
+                let id = index * 100 + position;
+                let open_sql = step.sql.clone();
+                let grid_height = (30. + step.row_count.min(8) as f32 * 26.).max(60.);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if step.error.is_some() { colors.danger.opacity(0.6) } else { colors.border })
+                    .bg(colors.background)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if step.error.is_some() { colors.danger } else if step.running { colors.text_muted } else { colors.success })
+                                    .child(format!("{} {}", if step.running { "…" } else if step.error.is_some() { "✕" } else { "✓" }, step.title)),
+                            )
+                            .when_some(open_sql, |row, sql| {
+                                row.child(
+                                    Button::new(("ai-step-open", id), "Open in editor")
+                                        .variant(ButtonVariant::Ghost)
+                                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(AiPanelEvent::Insert(sql.clone())))),
+                                )
+                            }),
+                    )
+                    .when_some(step.sql.clone(), |card, sql| {
+                        card.child(div().px_1().font_family(mono.clone()).text_xs().text_color(colors.text_muted).child(sql))
+                    })
+                    .when_some(step.error.clone(), |card, error| card.child(div().text_xs().text_color(colors.danger).child(error)))
+                    .when_some(step.grid.clone(), |card, grid| card.child(div().h(px(grid_height)).child(grid)))
+                    .into_any_element()
+            })
+            .collect();
         div()
             .flex()
             .flex_col()
@@ -350,6 +578,7 @@ impl AiPanel {
             .when(message.role == Role::User, |bubble| bubble.bg(colors.elevated))
             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(tint).child(label))
             .children(body)
+            .children(steps)
     }
 }
 

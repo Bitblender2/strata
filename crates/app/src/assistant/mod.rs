@@ -1,3 +1,4 @@
+mod agent;
 mod panel;
 mod settings_view;
 
@@ -78,7 +79,8 @@ pub async fn gather_context(
         Some(database) => database,
         None => match session.driver() {
             DriverKind::Postgres => "postgres".to_string(),
-            _ => session.list_databases().await?.into_iter().find(|name| name != "information_schema").unwrap_or_default(),
+            DriverKind::Sqlite => "main".to_string(),
+            DriverKind::MySql => anyhow::bail!("Choose which database to ask about"),
         },
     };
     let mut names: Vec<(String, String, bool)> = Vec::new();

@@ -25,6 +25,8 @@ pub struct AiSettings {
     pub temperature: f32,
     pub azure_api_version: String,
     pub max_context_chars: usize,
+    pub agent_can_query: bool,
+    pub max_agent_steps: u32,
 }
 
 impl Default for AiSettings {
@@ -36,6 +38,8 @@ impl Default for AiSettings {
             temperature: 0.2,
             azure_api_version: "2024-10-21".into(),
             max_context_chars: 12_000,
+            agent_can_query: true,
+            max_agent_steps: 8,
         }
     }
 }
