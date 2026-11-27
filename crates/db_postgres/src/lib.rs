@@ -7,8 +7,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use db_core::{
     BoxFuture, ColumnInfo, ConnectionConfig, DatabaseSession, DbObject, DriverKind, ForeignKeyInfo, IndexInfo,
-    ExecuteRequest, ExecutionHandle, Filter, MAX_CELL_CHARS, ObjectKind, PageRequest, QueryError, RowPage, ServerInfo,
-    SqlDialect, SslMode, StatementOutcome, StatementResult, TableDetails, line_for_offset, order_columns, where_clause,
+    ExecuteRequest, ExecutionHandle, Filter, MAX_CELL_CHARS, Mutation, ObjectKind, PageRequest, QueryError, RowPage,
+    ServerInfo, SqlDialect, SslMode, StatementOutcome, StatementResult, TableDetails, TransactionSession, TriggerInfo,
+    line_for_offset, order_columns, where_clause,
 };
 use sqlx::Row;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
@@ -180,6 +181,85 @@ async fn run_pg_statement(
     })
 }
 
+async fn run_raw(connection: &mut sqlx::postgres::PgConnection, statement: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(statement).persistent(false).execute(connection).await.map(|_| ())
+}
+
+async fn run_mutation(connection: &mut sqlx::postgres::PgConnection, mutation: &Mutation) -> Result<()> {
+    let mut query = sqlx::query(&mutation.sql);
+    for parameter in &mutation.parameters {
+        query = query.bind(parameter.clone());
+    }
+    let affected = query
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| anyhow::anyhow!("{}\n{}", pg_error(error, &mutation.sql).message, mutation.preview))?
+        .rows_affected();
+    if mutation.expect_one_row && affected != 1 {
+        anyhow::bail!(
+            "Expected to change 1 row but changed {affected}. The row may have been edited or deleted by someone else.\n{}",
+            mutation.preview
+        );
+    }
+    Ok(())
+}
+
+pub struct PostgresTransaction {
+    connection: Mutex<Option<sqlx::pool::PoolConnection<sqlx::Postgres>>>,
+}
+
+impl PostgresTransaction {
+    async fn finish(&self, statement: &str) -> Result<()> {
+        let mut guard = self.connection.lock().await;
+        let mut connection = guard.take().context("transaction already finished")?;
+        run_raw(&mut connection, statement).await?;
+        Ok(())
+    }
+}
+
+impl Drop for PostgresTransaction {
+    fn drop(&mut self) {
+        if let Some(mut connection) = self.connection.get_mut().take() {
+            connection.close_on_drop();
+        }
+    }
+}
+
+impl TransactionSession for PostgresTransaction {
+    fn execute(&self, statements: Vec<String>, row_limit: u32, handle: ExecutionHandle) -> BoxFuture<'_, Result<Vec<StatementResult>>> {
+        Box::pin(async move {
+            let mut guard = self.connection.lock().await;
+            let connection = guard.as_mut().context("transaction already finished")?;
+            let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut **connection).await?;
+            handle.set_backend_id(i64::from(backend));
+            let mut results = Vec::new();
+            for (index, statement) in statements.iter().enumerate() {
+                let started = std::time::Instant::now();
+                let outcome = run_pg_statement(connection, statement, row_limit).await;
+                let failed = outcome.is_err();
+                results.push(StatementResult {
+                    index,
+                    sql: statement.clone(),
+                    outcome,
+                    elapsed: started.elapsed(),
+                });
+                if failed {
+                    break;
+                }
+            }
+            Ok(results)
+        })
+    }
+
+    fn commit(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move { self.finish("COMMIT").await })
+    }
+
+    fn rollback(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move { self.finish("ROLLBACK").await })
+    }
+}
+
 struct PostgresDialect;
 
 impl SqlDialect for PostgresDialect {
@@ -305,8 +385,21 @@ impl DatabaseSession for PostgresSession {
                     Ok(ForeignKeyInfo {
                         name: row.try_get(0)?,
                         columns: row.try_get(1)?,
-                        referenced_table: row.try_get(2)?,
-                        referenced_columns: row.try_get(3)?,
+                        referenced_schema: row.try_get(2)?,
+                        referenced_table: row.try_get(3)?,
+                        referenced_columns: row.try_get(4)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let triggers = sqlx::query(queries::TRIGGERS)
+                .bind(sqlx::postgres::types::Oid(oid))
+                .fetch_all(&pool)
+                .await?
+                .iter()
+                .map(|row| {
+                    Ok(TriggerInfo {
+                        name: row.try_get(0)?,
+                        definition: row.try_get(1)?,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -314,6 +407,7 @@ impl DatabaseSession for PostgresSession {
                 columns,
                 indexes,
                 foreign_keys,
+                triggers,
                 estimated_rows: estimated_rows.filter(|rows| *rows >= 0),
             })
         })
@@ -435,6 +529,88 @@ impl DatabaseSession for PostgresSession {
         })
     }
 
+    fn apply_mutations(&self, database: String, mutations: Vec<Mutation>) -> BoxFuture<'_, Result<u64>> {
+        Box::pin(async move {
+            let pool = self.pool(&database).await?;
+            let mut transaction = pool.begin().await?;
+            for mutation in &mutations {
+                run_mutation(&mut transaction, mutation).await?;
+            }
+            transaction.commit().await?;
+            Ok(mutations.len() as u64)
+        })
+    }
+
+    fn run_ddl(&self, database: String, statements: Vec<String>) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let pool = self.pool(&database).await?;
+            let mut transaction = pool.begin().await?;
+            for statement in &statements {
+                run_raw(&mut transaction, statement)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{}\n{statement}", pg_error(error, statement).message))?;
+            }
+            transaction.commit().await?;
+            Ok(())
+        })
+    }
+
+    fn table_ddl(&self, database: String, schema: String, table: String) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async move {
+            let pool = self.pool(&database).await?;
+            let oid = Self::relation_oid(&pool, &schema, &table).await?;
+            let pg_oid = sqlx::postgres::types::Oid(oid);
+            let name = format!("{}.{}", quote_identifier(&schema), quote_identifier(&table));
+            let kind: String = sqlx::query_scalar(queries::RELATION_KIND).bind(pg_oid).fetch_one(&pool).await?;
+            if kind == "v" || kind == "m" {
+                let definition: String = sqlx::query_scalar(queries::VIEW_DEFINITION).bind(pg_oid).fetch_one(&pool).await?;
+                let keyword = if kind == "m" { "MATERIALIZED VIEW" } else { "VIEW" };
+                return Ok(format!("CREATE {keyword} {name} AS\n{}", definition.trim_end()));
+            }
+            let columns = Self::columns(&pool, oid).await?;
+            let mut lines: Vec<String> = columns
+                .iter()
+                .map(|column| {
+                    let mut line = format!("    {} {}", quote_identifier(&column.name), column.data_type);
+                    if let Some(default) = &column.default {
+                        line.push_str(&format!(" DEFAULT {default}"));
+                    }
+                    if !column.nullable {
+                        line.push_str(" NOT NULL");
+                    }
+                    line
+                })
+                .collect();
+            for row in sqlx::query(queries::CONSTRAINTS).bind(pg_oid).fetch_all(&pool).await? {
+                let constraint: String = row.try_get(0)?;
+                let definition: String = row.try_get(1)?;
+                lines.push(format!("    CONSTRAINT {} {definition}", quote_identifier(&constraint)));
+            }
+            let mut ddl = format!("CREATE TABLE {name} (\n{}\n);", lines.join(",\n"));
+            let indexes: Vec<String> = sqlx::query_scalar(queries::STANDALONE_INDEXES).bind(pg_oid).fetch_all(&pool).await?;
+            for index in indexes {
+                ddl.push_str(&format!("\n\n{index};"));
+            }
+            for row in sqlx::query(queries::TRIGGERS).bind(pg_oid).fetch_all(&pool).await? {
+                let definition: String = row.try_get(1)?;
+                ddl.push_str(&format!("\n\n{definition};"));
+            }
+            Ok(ddl)
+        })
+    }
+
+    fn open_transaction(&self, database: Option<String>) -> BoxFuture<'_, Result<Arc<dyn TransactionSession>>> {
+        Box::pin(async move {
+            let database = database.unwrap_or_else(|| self.default_database.clone());
+            let pool = self.pool(&database).await?;
+            let mut connection = pool.acquire().await?;
+            run_raw(&mut connection, "BEGIN").await?;
+            Ok(Arc::new(PostgresTransaction {
+                connection: Mutex::new(Some(connection)),
+            }) as Arc<dyn TransactionSession>)
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let pools: Vec<PgPool> = self.pools.lock().await.drain().map(|(_, pool)| pool).collect();
@@ -455,6 +631,98 @@ mod tests {
         config.host = host;
         config.ssl_mode = SslMode::Disable;
         Some((config, std::env::var("STRATA_TEST_PG_PASSWORD").ok()))
+    }
+
+    async fn editing_round_trip(session: &dyn DatabaseSession) {
+        use db_core::{CellValue, ColumnDefinition, RowChange, SchemaChange, TableRef, build_mutation, schema_change_sql};
+        let database = "postgres".to_string();
+        let setup = vec![
+            "DROP SCHEMA IF EXISTS strata_test CASCADE".to_string(),
+            "CREATE SCHEMA strata_test".into(),
+            "CREATE TABLE strata_test.items (id serial PRIMARY KEY, name text NOT NULL, qty integer DEFAULT 0)".into(),
+        ];
+        session.run_ddl(database.clone(), setup).await.unwrap();
+        let columns = session
+            .list_columns(database.clone(), "strata_test".into(), "items".into())
+            .await
+            .unwrap();
+        let table = TableRef { qualifier: Some("strata_test"), table: "items" };
+        let dialect = PostgresDialect;
+        let insert = |name: &str| RowChange::Insert {
+            values: vec![
+                ("id".into(), CellValue::Default),
+                ("name".into(), CellValue::Text(name.into())),
+                ("qty".into(), CellValue::Text("3".into())),
+            ],
+        };
+        let batch = vec![
+            build_mutation(&insert("apple"), &table, &columns, &dialect),
+            build_mutation(&insert("pear"), &table, &columns, &dialect),
+            build_mutation(
+                &RowChange::Update {
+                    key: vec![("id".into(), Some("1".into()))],
+                    values: vec![("qty".into(), Some("9".into()))],
+                },
+                &table,
+                &columns,
+                &dialect,
+            ),
+            build_mutation(&RowChange::Delete { key: vec![("id".into(), Some("2".into()))] }, &table, &columns, &dialect),
+        ];
+        assert_eq!(session.apply_mutations(database.clone(), batch).await.unwrap(), 4);
+        let page = session
+            .fetch_rows(database.clone(), "strata_test".into(), "items".into(), PageRequest { limit: 10, offset: 0, sort: None, filters: vec![], search: None })
+            .await
+            .unwrap();
+        assert_eq!(page.rows, vec![vec![Some("1".into()), Some("apple".into()), Some("9".into())]]);
+
+        let failing = vec![
+            build_mutation(&insert("plum"), &table, &columns, &dialect),
+            build_mutation(&RowChange::Delete { key: vec![("id".into(), Some("999".into()))] }, &table, &columns, &dialect),
+        ];
+        let error = session.apply_mutations(database.clone(), failing).await.unwrap_err();
+        assert!(format!("{error:#}").contains("Expected to change 1 row"));
+        let count = session.count_rows(database.clone(), "strata_test".into(), "items".into(), vec![], None).await.unwrap();
+        assert_eq!(count, 1);
+
+        let add = SchemaChange::AddColumn {
+            column: ColumnDefinition { name: "note".into(), data_type: "text".into(), nullable: true, default: None },
+        };
+        let index = SchemaChange::AddIndex { name: "items_name_idx".into(), columns: vec!["name".into()], unique: true };
+        let mut statements = schema_change_sql(&add, &table, DriverKind::Postgres);
+        statements.extend(schema_change_sql(&index, &table, DriverKind::Postgres));
+        session.run_ddl(database.clone(), statements).await.unwrap();
+        let ddl = session.table_ddl(database.clone(), "strata_test".into(), "items".into()).await.unwrap();
+        assert!(ddl.starts_with("CREATE TABLE \"strata_test\".\"items\" ("), "{ddl}");
+        assert!(ddl.contains("PRIMARY KEY (id)"), "{ddl}");
+        assert!(ddl.contains("items_name_idx"), "{ddl}");
+
+        let transaction = session.open_transaction(Some(database.clone())).await.unwrap();
+        transaction
+            .execute(vec!["INSERT INTO strata_test.items (name) VALUES ('ghost')".into()], 10, ExecutionHandle::default())
+            .await
+            .unwrap();
+        transaction.rollback().await.unwrap();
+        let transaction = session.open_transaction(Some(database.clone())).await.unwrap();
+        transaction
+            .execute(vec!["INSERT INTO strata_test.items (name) VALUES ('kept')".into()], 10, ExecutionHandle::default())
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        let names = session
+            .execute(
+                ExecuteRequest { database: Some(database.clone()), statements: vec!["SELECT name FROM strata_test.items ORDER BY id".into()], row_limit: 10 },
+                ExecutionHandle::default(),
+            )
+            .await
+            .unwrap();
+        match &names[0].outcome {
+            Ok(StatementOutcome::Rows { rows, .. }) => {
+                assert_eq!(rows, &vec![vec![Some("apple".to_string())], vec![Some("kept".to_string())]]);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        session.run_ddl(database, vec!["DROP SCHEMA strata_test CASCADE".into()]).await.unwrap();
     }
 
     #[tokio::test]
@@ -571,6 +839,7 @@ mod tests {
         canceller.await.unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert!(results[0].outcome.as_ref().unwrap_err().message.contains("cancel"));
+        editing_round_trip(session.as_ref()).await;
         session.close().await;
     }
 }

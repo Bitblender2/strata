@@ -85,6 +85,61 @@ pub trait SqlDialect {
     fn like_operator(&self) -> &'static str;
 }
 
+pub struct PostgresDialect;
+
+impl SqlDialect for PostgresDialect {
+    fn quote_identifier(&self, name: &str) -> String {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
+
+    fn placeholder(&self, index: usize) -> String {
+        format!("${index}")
+    }
+
+    fn typed_parameter(&self, placeholder: &str, data_type: &str) -> String {
+        format!("CAST({placeholder} AS {data_type})")
+    }
+
+    fn text_expression(&self, quoted_column: &str) -> String {
+        format!("{quoted_column}::text")
+    }
+
+    fn like_operator(&self) -> &'static str {
+        "ILIKE"
+    }
+}
+
+pub struct MySqlDialect;
+
+impl SqlDialect for MySqlDialect {
+    fn quote_identifier(&self, name: &str) -> String {
+        format!("`{}`", name.replace('`', "``"))
+    }
+
+    fn placeholder(&self, _index: usize) -> String {
+        "?".into()
+    }
+
+    fn typed_parameter(&self, placeholder: &str, _data_type: &str) -> String {
+        placeholder.to_string()
+    }
+
+    fn text_expression(&self, quoted_column: &str) -> String {
+        format!("CAST({quoted_column} AS CHAR)")
+    }
+
+    fn like_operator(&self) -> &'static str {
+        "LIKE"
+    }
+}
+
+pub fn dialect(driver: crate::DriverKind) -> &'static dyn SqlDialect {
+    match driver {
+        crate::DriverKind::Postgres => &PostgresDialect,
+        crate::DriverKind::MySql => &MySqlDialect,
+    }
+}
+
 fn escape_like(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {

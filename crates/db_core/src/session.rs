@@ -3,10 +3,20 @@ use std::pin::Pin;
 
 use anyhow::Result;
 
+use std::sync::Arc;
+
 use crate::{
-    ColumnInfo, DbObject, DriverKind, ExecuteRequest, ExecutionHandle, PageRequest, RowPage, ServerInfo, StatementResult,
-    TableDetails,
+    ColumnInfo, DbObject, DriverKind, ExecuteRequest, ExecutionHandle, Mutation, PageRequest, RowPage, ServerInfo,
+    StatementResult, TableDetails,
 };
+
+pub trait TransactionSession: Send + Sync {
+    fn execute(&self, statements: Vec<String>, row_limit: u32, handle: ExecutionHandle) -> BoxFuture<'_, Result<Vec<StatementResult>>>;
+
+    fn commit(&self) -> BoxFuture<'_, Result<()>>;
+
+    fn rollback(&self) -> BoxFuture<'_, Result<()>>;
+}
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -45,6 +55,14 @@ pub trait DatabaseSession: Send + Sync {
     fn execute(&self, request: ExecuteRequest, handle: ExecutionHandle) -> BoxFuture<'_, Result<Vec<StatementResult>>>;
 
     fn cancel(&self, database: Option<String>, backend_id: i64) -> BoxFuture<'_, Result<()>>;
+
+    fn apply_mutations(&self, database: String, mutations: Vec<Mutation>) -> BoxFuture<'_, Result<u64>>;
+
+    fn run_ddl(&self, database: String, statements: Vec<String>) -> BoxFuture<'_, Result<()>>;
+
+    fn table_ddl(&self, database: String, schema: String, table: String) -> BoxFuture<'_, Result<String>>;
+
+    fn open_transaction(&self, database: Option<String>) -> BoxFuture<'_, Result<Arc<dyn TransactionSession>>>;
 
     fn close(&self) -> BoxFuture<'_, ()>;
 }

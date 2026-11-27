@@ -182,10 +182,38 @@ impl Workspace {
         if self.focus_tab_with_key(&key, cx) {
             return;
         }
-        let view = cx.new(|cx| TableView::new(target, cx));
-        self._subscriptions.push(cx.subscribe(&view, |this, _, event: &TableViewEvent, cx| match event {
+        self.open_table_view(target, Vec::new(), cx);
+    }
+
+    fn open_table_view(&mut self, target: TableTarget, filters: Vec<db_core::Filter>, cx: &mut Context<Self>) {
+        let key = target.key();
+        let view = cx.new(|cx| TableView::new(target, filters, cx));
+        self._subscriptions.push(cx.subscribe(&view, |this, view, event: &TableViewEvent, cx| match event {
             TableViewEvent::Toast(kind, message) => this.show_toast(*kind, message.clone(), cx),
+            TableViewEvent::OpenReferenced { database, schema, table, filters } => {
+                let source = view.read(cx).target().clone();
+                let target = TableTarget {
+                    database: database.clone(),
+                    schema: schema.clone(),
+                    table: table.clone(),
+                    kind: db_core::ObjectKind::Table,
+                    ..source
+                };
+                let key = target.key();
+                if let Some(TabKind::Table { view: existing, .. }) = this
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.key().as_deref() == Some(key.as_ref()))
+                    .map(|tab| tab.kind.clone())
+                {
+                    existing.update(cx, |existing, cx| existing.set_external_filters(filters.clone(), cx));
+                    this.focus_tab_with_key(&key, cx);
+                } else {
+                    this.open_table_view(target, filters.clone(), cx);
+                }
+            }
         }));
+        self._subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
         self.open_tab(TabKind::Table { key, view }, cx);
     }
 

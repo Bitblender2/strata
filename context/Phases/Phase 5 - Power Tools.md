@@ -1,7 +1,7 @@
 ---
 type: phase
 phase: 5
-status: planned
+status: next
 tags: [phase]
 ---
 # Phase 5 — Power Tools

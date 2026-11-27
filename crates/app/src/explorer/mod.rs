@@ -24,6 +24,7 @@ pub struct TableTarget {
     pub table: String,
     pub kind: ObjectKind,
     pub show_schema: bool,
+    pub read_only: bool,
 }
 
 impl TableTarget {
@@ -320,6 +321,11 @@ impl Explorer {
             } => {
                 if let Some(session) = self.session_for(node) {
                     let show_schema = session.driver().has_schemas();
+                    let read_only = self
+                        .connections
+                        .iter()
+                        .find(|config| config.id == node.connection_id)
+                        .is_some_and(|config| config.read_only);
                     cx.emit(ExplorerEvent::OpenTable(TableTarget {
                         session,
                         connection_id: node.connection_id.clone(),
@@ -329,6 +335,7 @@ impl Explorer {
                         table: name.clone(),
                         kind: *kind,
                         show_schema,
+                        read_only,
                     }));
                 }
                 cx.notify();

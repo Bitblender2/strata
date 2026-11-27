@@ -6,9 +6,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use db_core::{
     BoxFuture, ColumnInfo, ConnectionConfig, DatabaseSession, DbObject, DriverKind, ForeignKeyInfo, IndexInfo,
-    ExecuteRequest, ExecutionHandle, Filter, MAX_CELL_CHARS, ObjectKind, PageRequest, QueryError, RowPage, ServerInfo,
-    SqlDialect, SslMode, StatementOutcome, StatementResult, TableDetails, line_from_mysql_message, order_columns,
-    where_clause,
+    ExecuteRequest, ExecutionHandle, Filter, MAX_CELL_CHARS, Mutation, ObjectKind, PageRequest, QueryError, RowPage,
+    ServerInfo, SqlDialect, SslMode, StatementOutcome, StatementResult, TableDetails, TransactionSession, TriggerInfo,
+    line_from_mysql_message, order_columns, where_clause,
 };
 use sqlx::Executor;
 use sqlx::Row;
@@ -119,6 +119,85 @@ async fn run_mysql_statement(
     } else {
         StatementOutcome::Affected { rows: affected }
     })
+}
+
+async fn run_text(connection: &mut sqlx::mysql::MySqlConnection, statement: &str) -> Result<(), sqlx::Error> {
+    Executor::execute(connection, statement).await.map(|_| ())
+}
+
+async fn run_mutation(connection: &mut sqlx::mysql::MySqlConnection, mutation: &Mutation) -> Result<()> {
+    let mut query = sqlx::query(&mutation.sql);
+    for parameter in &mutation.parameters {
+        query = query.bind(parameter.clone());
+    }
+    let affected = query
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| anyhow::anyhow!("{}\n{}", mysql_error(error).message, mutation.preview))?
+        .rows_affected();
+    if mutation.expect_one_row && affected != 1 {
+        anyhow::bail!(
+            "Expected to change 1 row but changed {affected}. The row may have been edited or deleted by someone else, or the new value equals the old one.\n{}",
+            mutation.preview
+        );
+    }
+    Ok(())
+}
+
+pub struct MySqlTransaction {
+    connection: tokio::sync::Mutex<Option<sqlx::pool::PoolConnection<sqlx::MySql>>>,
+}
+
+impl MySqlTransaction {
+    async fn finish(&self, statement: &str) -> Result<()> {
+        let mut guard = self.connection.lock().await;
+        let mut connection = guard.take().context("transaction already finished")?;
+        run_text(&mut connection, statement).await?;
+        Ok(())
+    }
+}
+
+impl Drop for MySqlTransaction {
+    fn drop(&mut self) {
+        if let Some(mut connection) = self.connection.get_mut().take() {
+            connection.close_on_drop();
+        }
+    }
+}
+
+impl TransactionSession for MySqlTransaction {
+    fn execute(&self, statements: Vec<String>, row_limit: u32, handle: ExecutionHandle) -> BoxFuture<'_, Result<Vec<StatementResult>>> {
+        Box::pin(async move {
+            let mut guard = self.connection.lock().await;
+            let connection = guard.as_mut().context("transaction already finished")?;
+            let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()").fetch_one(&mut **connection).await?;
+            handle.set_backend_id(i64::try_from(id).unwrap_or(-1));
+            let mut results = Vec::new();
+            for (index, statement) in statements.iter().enumerate() {
+                let started = std::time::Instant::now();
+                let outcome = run_mysql_statement(connection, statement, row_limit).await;
+                let failed = outcome.is_err();
+                results.push(StatementResult {
+                    index,
+                    sql: statement.clone(),
+                    outcome,
+                    elapsed: started.elapsed(),
+                });
+                if failed {
+                    break;
+                }
+            }
+            Ok(results)
+        })
+    }
+
+    fn commit(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move { self.finish("COMMIT").await })
+    }
+
+    fn rollback(&self) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move { self.finish("ROLLBACK").await })
+    }
 }
 
 struct MySqlDialect;
@@ -278,20 +357,31 @@ impl DatabaseSession for MySqlSession {
                     Ok(ForeignKeyInfo {
                         name: row.try_get(0)?,
                         columns: row.try_get(1)?,
-                        referenced_table: if referenced_schema == database {
-                            referenced_table
-                        } else {
-                            format!("{referenced_schema}.{referenced_table}")
-                        },
+                        referenced_schema: Some(referenced_schema),
+                        referenced_table,
                         referenced_columns: row.try_get(4)?,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
 
+            let triggers = sqlx::query(queries::TRIGGERS)
+                .bind(&database)
+                .bind(&table)
+                .fetch_all(&self.pool)
+                .await?
+                .iter()
+                .map(|row| {
+                    Ok(TriggerInfo {
+                        name: row.try_get(0)?,
+                        definition: row.try_get(1)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
             Ok(TableDetails {
                 columns,
                 indexes,
                 foreign_keys,
+                triggers,
                 estimated_rows,
             })
         })
@@ -406,6 +496,58 @@ impl DatabaseSession for MySqlSession {
         })
     }
 
+    fn apply_mutations(&self, database: String, mutations: Vec<Mutation>) -> BoxFuture<'_, Result<u64>> {
+        Box::pin(async move {
+            let mut connection = self.pool.acquire().await?;
+            run_text(&mut connection, &format!("USE {}", quote_identifier(&database))).await?;
+            run_text(&mut connection, "START TRANSACTION").await?;
+            for mutation in &mutations {
+                if let Err(error) = run_mutation(&mut connection, mutation).await {
+                    run_text(&mut connection, "ROLLBACK").await.ok();
+                    return Err(error);
+                }
+            }
+            run_text(&mut connection, "COMMIT").await?;
+            Ok(mutations.len() as u64)
+        })
+    }
+
+    fn run_ddl(&self, database: String, statements: Vec<String>) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let mut connection = self.pool.acquire().await?;
+            if !database.is_empty() {
+                run_text(&mut connection, &format!("USE {}", quote_identifier(&database))).await?;
+            }
+            for statement in &statements {
+                run_text(&mut connection, statement)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("{}\n{statement}", mysql_error(error).message))?;
+            }
+            Ok(())
+        })
+    }
+
+    fn table_ddl(&self, database: String, _schema: String, table: String) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async move {
+            let sql = format!("SHOW CREATE TABLE {}.{}", quote_identifier(&database), quote_identifier(&table));
+            let row = Executor::fetch_one(&self.pool, sql.as_str()).await?;
+            Ok(format!("{};", cell_text(&row, 1)?.unwrap_or_default()))
+        })
+    }
+
+    fn open_transaction(&self, database: Option<String>) -> BoxFuture<'_, Result<Arc<dyn TransactionSession>>> {
+        Box::pin(async move {
+            let mut connection = self.pool.acquire().await?;
+            if let Some(database) = database.filter(|database| !database.is_empty()) {
+                run_text(&mut connection, &format!("USE {}", quote_identifier(&database))).await?;
+            }
+            run_text(&mut connection, "START TRANSACTION").await?;
+            Ok(Arc::new(MySqlTransaction {
+                connection: tokio::sync::Mutex::new(Some(connection)),
+            }) as Arc<dyn TransactionSession>)
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move { self.pool.close().await })
     }
@@ -421,6 +563,63 @@ mod tests {
         config.host = host;
         config.ssl_mode = SslMode::Disable;
         Some(config)
+    }
+
+    async fn editing_round_trip(session: &dyn DatabaseSession) {
+        use db_core::{CellValue, ColumnDefinition, RowChange, SchemaChange, TableRef, build_mutation, schema_change_sql};
+        let setup = vec![
+            "DROP DATABASE IF EXISTS strata_test".to_string(),
+            "CREATE DATABASE strata_test".into(),
+            "CREATE TABLE strata_test.items (id int AUTO_INCREMENT PRIMARY KEY, name varchar(40) NOT NULL, qty int DEFAULT 0)".into(),
+            "CREATE TABLE strata_test.tags (id int PRIMARY KEY, item_id int, FOREIGN KEY (item_id) REFERENCES strata_test.items(id))".into(),
+        ];
+        session.run_ddl(String::new(), setup).await.unwrap();
+        let database = "strata_test".to_string();
+        let columns = session.list_columns(database.clone(), database.clone(), "items".into()).await.unwrap();
+        let table = TableRef { qualifier: Some("strata_test"), table: "items" };
+        let dialect = MySqlDialect;
+        let insert = |name: &str| RowChange::Insert {
+            values: vec![
+                ("id".into(), CellValue::Default),
+                ("name".into(), CellValue::Text(name.into())),
+                ("qty".into(), CellValue::Text("3".into())),
+            ],
+        };
+        let batch = vec![
+            build_mutation(&insert("apple"), &table, &columns, &dialect),
+            build_mutation(&insert("pear"), &table, &columns, &dialect),
+            build_mutation(
+                &RowChange::Update { key: vec![("id".into(), Some("1".into()))], values: vec![("qty".into(), Some("9".into()))] },
+                &table,
+                &columns,
+                &dialect,
+            ),
+            build_mutation(&RowChange::Delete { key: vec![("id".into(), Some("2".into()))] }, &table, &columns, &dialect),
+        ];
+        assert_eq!(session.apply_mutations(database.clone(), batch).await.unwrap(), 4);
+        let failing = vec![
+            build_mutation(&insert("plum"), &table, &columns, &dialect),
+            build_mutation(&RowChange::Delete { key: vec![("id".into(), Some("999".into()))] }, &table, &columns, &dialect),
+        ];
+        assert!(session.apply_mutations(database.clone(), failing).await.is_err());
+        assert_eq!(session.count_rows(database.clone(), database.clone(), "items".into(), vec![], None).await.unwrap(), 1);
+
+        let add = SchemaChange::AddColumn {
+            column: ColumnDefinition { name: "note".into(), data_type: "varchar(20)".into(), nullable: true, default: None },
+        };
+        session.run_ddl(database.clone(), schema_change_sql(&add, &table, DriverKind::MySql)).await.unwrap();
+        let ddl = session.table_ddl(database.clone(), database.clone(), "items".into()).await.unwrap();
+        assert!(ddl.starts_with("CREATE TABLE `items`"), "{ddl}");
+        assert!(ddl.contains("`note` varchar(20)"), "{ddl}");
+        let details = session.table_details(database.clone(), database.clone(), "tags".into()).await.unwrap();
+        assert_eq!(details.foreign_keys[0].referenced_table, "items");
+        assert_eq!(details.foreign_keys[0].column_list(), vec!["item_id".to_string()]);
+
+        let transaction = session.open_transaction(Some(database.clone())).await.unwrap();
+        transaction.execute(vec!["INSERT INTO items (name) VALUES ('ghost')".into()], 10, ExecutionHandle::default()).await.unwrap();
+        transaction.rollback().await.unwrap();
+        assert_eq!(session.count_rows(database.clone(), database.clone(), "items".into(), vec![], None).await.unwrap(), 1);
+        session.run_ddl(String::new(), vec!["DROP DATABASE strata_test".into()]).await.unwrap();
     }
 
     #[tokio::test]
@@ -492,6 +691,7 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert_eq!(results[2].outcome.as_ref().unwrap_err().line, Some(1));
+        editing_round_trip(session.as_ref()).await;
         session.close().await;
     }
 }

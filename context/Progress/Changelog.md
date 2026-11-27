@@ -4,6 +4,14 @@ tags: [log]
 ---
 # Changelog
 
+## 2026-11-28 (Phase 4 complete)
+- [[Inline Editing]]: pending-changes buffer, review dialog with generated SQL, all-or-nothing apply, insert / duplicate / delete rows, NULL and DEFAULT.
+- [[Structure Editor]]: add / edit / drop columns, add / drop indexes with live DDL preview; Triggers and DDL tabs.
+- [[FK Navigation]]: ⌘-click foreign-key values to open the referenced row.
+- [[Transactions]]: manual-commit mode in query tabs.
+- `db_core`: `build_mutation`, `schema_change_sql`, public SQL dialects; drivers gained `apply_mutations`, `run_ddl`, `table_ddl`, `open_transaction`.
+- 51 tests pass (live editing round-trips on Postgres and MySQL); no warnings.
+
 ## 2026-11-27 (Phase 3 complete)
 - New crates: `sql_lang` (tokenizer, statement splitting, statement under cursor, referenced tables, formatter), `editor` (GPUI SQL editor). See [[ADR-007 Own SQL lexer and editor]].
 - [[SQL Editor]]: line numbers, highlighting, selection (mouse, shift, double/triple click), word and line moves, auto-indent, Tab/⇧Tab, ⌘/ comments, undo/redo with typing groups, clipboard, IME, error-line marker, autocomplete popup (ctrl-space or typing).

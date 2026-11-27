@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use db_core::{
     ConnectionConfig, ConnectionId, DatabaseSession, DriverKind, ExecuteRequest, ExecutionHandle, StatementOutcome,
-    StatementResult,
+    StatementResult, TransactionSession,
 };
 use editor::{EditorEvent, SqlEditor};
 use gpui::{
@@ -98,6 +98,10 @@ pub struct QueryTab {
     schema_loaded_for: Option<(ConnectionId, Option<String>)>,
     last_completion: Option<(String, Option<String>)>,
     loading_columns: std::collections::HashSet<String>,
+    manual_commit: bool,
+    transaction: Option<Arc<dyn TransactionSession>>,
+    transaction_statements: usize,
+    finishing_transaction: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -165,6 +169,10 @@ impl QueryTab {
             schema_loaded_for: None,
             last_completion: None,
             loading_columns: Default::default(),
+            manual_commit: false,
+            transaction: None,
+            transaction_statements: 0,
+            finishing_transaction: false,
             _subscriptions: subscriptions,
         };
         if let Some(id) = connection_id {
@@ -195,7 +203,61 @@ impl QueryTab {
         self.explorer.read(cx).session(self.connection_id.as_ref()?)
     }
 
+    fn abandon_transaction(&mut self, cx: &mut Context<Self>) {
+        if self.transaction.take().is_some() {
+            self.transaction_statements = 0;
+            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Open transaction rolled back".into()));
+        }
+    }
+
+    fn finish_transaction(&mut self, commit: bool, cx: &mut Context<Self>) {
+        let Some(transaction) = self.transaction.clone() else { return };
+        if self.finishing_transaction || self.running.is_some() {
+            return;
+        }
+        self.finishing_transaction = true;
+        let task = db_runtime::spawn(cx, async move {
+            if commit { transaction.commit().await } else { transaction.rollback().await }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.finishing_transaction = false;
+                match result {
+                    Ok(()) => {
+                        this.transaction = None;
+                        let statements = std::mem::take(&mut this.transaction_statements);
+                        let verb = if commit { "Committed" } else { "Rolled back" };
+                        cx.emit(QueryTabEvent::Toast(
+                            if commit { ToastKind::Success } else { ToastKind::Info },
+                            format!("{verb} {statements} statement{}", if statements == 1 { "" } else { "s" }).into(),
+                        ));
+                    }
+                    Err(error) => {
+                        this.transaction = None;
+                        this.transaction_statements = 0;
+                        cx.emit(QueryTabEvent::Toast(ToastKind::Error, format!("Transaction ended with an error: {error:#}").into()));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn toggle_manual_commit(&mut self, cx: &mut Context<Self>) {
+        if self.transaction.is_some() {
+            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Commit or roll back the open transaction first".into()));
+            return;
+        }
+        self.manual_commit = !self.manual_commit;
+        cx.notify();
+    }
+
     fn select_connection(&mut self, id: ConnectionId, database: Option<String>, cx: &mut Context<Self>) {
+        self.abandon_transaction(cx);
         self.connection_id = Some(id.clone());
         self.databases.clear();
         self.database_dropdown = None;
@@ -278,6 +340,7 @@ impl QueryTab {
         let picker = dropdown(cx, options, selected, 180.);
         self._subscriptions.push(cx.subscribe(&picker, move |this, _, event: &DropdownEvent, cx| {
             let DropdownEvent::Changed(index) = event;
+            this.abandon_transaction(cx);
             this.database = index.checked_sub(offset).and_then(|index| this.databases.get(index).cloned());
             this.schema = SchemaCache::default();
             this.schema_loaded_for = None;
@@ -481,7 +544,20 @@ impl QueryTab {
         };
         let starts: Vec<usize> = statements.iter().map(|(statement, _)| statement.range.start).collect();
         let worker_handle = handle.clone();
-        let (task, abort) = db_runtime::spawn_abortable(cx, async move { session.execute(request, worker_handle).await });
+        let manual = self.manual_commit;
+        let existing = self.transaction.clone();
+        let (task, abort) = db_runtime::spawn_abortable(cx, async move {
+            if manual {
+                let transaction = match existing {
+                    Some(transaction) => transaction,
+                    None => session.open_transaction(request.database.clone()).await?,
+                };
+                let results = transaction.execute(request.statements, request.row_limit, worker_handle).await?;
+                Ok((results, Some(transaction)))
+            } else {
+                Ok((session.execute(request, worker_handle).await?, None))
+            }
+        });
         self.run_generation += 1;
         let generation = self.run_generation;
         self.running = Some(Running {
@@ -499,7 +575,13 @@ impl QueryTab {
                 }
                 this.running = None;
                 match result {
-                    Ok(results) => this.show_results(results, &starts, Some(connection_id), cx),
+                    Ok((results, transaction)) => {
+                        if transaction.is_some() {
+                            this.transaction_statements += results.len();
+                            this.transaction = transaction;
+                        }
+                        this.show_results(results, &starts, Some(connection_id), cx);
+                    }
                     Err(error) => this.show_failure(format!("{error:#}"), cx),
                 }
                 cx.notify();
@@ -722,6 +804,34 @@ impl QueryTab {
                     .gap_2()
                     .child(self.connection_dropdown.clone())
                     .children(self.database_dropdown.clone())
+                    .child(
+                        Button::new("query-commit-mode", if self.manual_commit { "Manual commit" } else { "Auto-commit" })
+                            .variant(if self.manual_commit { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_manual_commit(cx))),
+                    )
+                    .when(self.transaction.is_some(), |bar| {
+                        bar.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(colors.warning)
+                                .child("● Transaction open")
+                                .child(format!("({} statement{})", self.transaction_statements, if self.transaction_statements == 1 { "" } else { "s" })),
+                        )
+                        .child(
+                            Button::new("query-rollback", "Rollback")
+                                .disabled(running || self.finishing_transaction)
+                                .on_click(cx.listener(|this, _, _, cx| this.finish_transaction(false, cx))),
+                        )
+                        .child(
+                            Button::new("query-commit", "Commit")
+                                .variant(ButtonVariant::Primary)
+                                .disabled(running || self.finishing_transaction)
+                                .on_click(cx.listener(|this, _, _, cx| this.finish_transaction(true, cx))),
+                        )
+                    })
                     .child(div().text_xs().text_color(status_color).child(status)),
             )
             .child(

@@ -2,6 +2,9 @@ mod column;
 mod selection;
 
 use std::collections::HashSet;
+
+use gpui::Entity;
+use ui::{TextInput, TextInputEvent};
 use std::ops::Range;
 
 use gpui::{
@@ -42,6 +45,8 @@ actions!(
         ExtendDown,
         ExtendLeft,
         ExtendRight,
+        EditCell,
+        DeleteRows,
     ]
 );
 
@@ -59,6 +64,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-down", ExtendDown, context),
         KeyBinding::new("shift-left", ExtendLeft, context),
         KeyBinding::new("shift-right", ExtendRight, context),
+        KeyBinding::new("enter", EditCell, context),
+        KeyBinding::new("cmd-backspace", DeleteRows, context),
     ]);
 }
 
@@ -72,6 +79,27 @@ pub enum DataGridEvent {
     SortChanged(Option<GridSort>),
     SelectionChanged,
     Copied { rows: usize, format: &'static str },
+    CellEdited { row: usize, column: usize, value: Option<String> },
+    CellSetToDefault { row: usize, column: usize },
+    EditRefused { reason: SharedString },
+    DuplicateRows(Vec<usize>),
+    DeleteRows(Vec<usize>),
+    LinkClicked { row: usize, column: usize },
+}
+
+#[derive(Default, Clone)]
+pub struct GridMarkers {
+    pub edited: HashSet<(usize, usize)>,
+    pub defaults: HashSet<(usize, usize)>,
+    pub inserted: HashSet<usize>,
+    pub deleted: HashSet<usize>,
+}
+
+struct CellEditor {
+    row: usize,
+    column: usize,
+    input: Entity<TextInput>,
+    _subscription: gpui::Subscription,
 }
 
 pub struct SelectedCell {
@@ -125,6 +153,11 @@ pub struct DataGrid {
     menu: Option<GridMenu>,
     insert_target: Option<InsertTargetSpec>,
     highlight: Option<String>,
+    editable: bool,
+    markers: GridMarkers,
+    link_columns: HashSet<usize>,
+    editor: Option<CellEditor>,
+    max_editable_chars: Option<usize>,
 }
 
 impl EventEmitter<DataGridEvent> for DataGrid {}
@@ -158,6 +191,119 @@ impl DataGrid {
             menu: None,
             insert_target: None,
             highlight: None,
+            editable: false,
+            markers: GridMarkers::default(),
+            link_columns: HashSet::new(),
+            editor: None,
+            max_editable_chars: None,
+        }
+    }
+
+    pub fn set_editable(&mut self, editable: bool, max_editable_chars: Option<usize>, cx: &mut Context<Self>) {
+        self.editable = editable;
+        self.max_editable_chars = max_editable_chars;
+        cx.notify();
+    }
+
+    pub fn set_markers(&mut self, markers: GridMarkers, cx: &mut Context<Self>) {
+        self.markers = markers;
+        cx.notify();
+    }
+
+    pub fn set_link_columns(&mut self, columns: HashSet<usize>, cx: &mut Context<Self>) {
+        self.link_columns = columns;
+        cx.notify();
+    }
+
+    pub fn replace_rows(&mut self, rows: Vec<Vec<Option<String>>>, cx: &mut Context<Self>) {
+        self.rows = rows
+            .into_iter()
+            .map(|row| row.into_iter().map(|cell| cell.map(SharedString::from)).collect())
+            .collect();
+        if let Some(selection) = self.selection
+            && selection.head.row >= self.rows.len()
+        {
+            self.selection = None;
+            cx.emit(DataGridEvent::SelectionChanged);
+        }
+        cx.notify();
+    }
+
+    fn start_edit(&mut self, row: usize, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable || self.markers.deleted.contains(&row) {
+            return;
+        }
+        let current = self.rows.get(row).and_then(|cells| cells.get(column)).cloned().flatten();
+        if let (Some(limit), Some(text)) = (self.max_editable_chars, &current)
+            && text.chars().count() >= limit
+            && !self.markers.inserted.contains(&row)
+        {
+            cx.emit(DataGridEvent::EditRefused {
+                reason: "This value is too long to edit in the grid; use an UPDATE in a query tab.".into(),
+            });
+            return;
+        }
+        let shows_default = self.markers.defaults.contains(&(row, column));
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(if shows_default { "DEFAULT" } else { "NULL" }, cx);
+            if let Some(text) = current.filter(|_| !shows_default) {
+                input.set_text(text, cx);
+            }
+            input
+        });
+        let subscription = cx.subscribe(&input, move |this, input, event: &TextInputEvent, cx| match event {
+            TextInputEvent::Submitted(_) => {
+                let value = input.read(cx).text().to_string();
+                this.finish_edit(Some(value), cx);
+            }
+            TextInputEvent::Cancelled => this.finish_edit(None, cx),
+            TextInputEvent::Changed(_) => {}
+        });
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.selection = Some(GridSelection::cell(CellPosition { row, column }));
+        self.editor = Some(CellEditor {
+            row,
+            column,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    fn finish_edit(&mut self, value: Option<String>, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.take() else { return };
+        if let Some(value) = value {
+            let original = self.rows.get(editor.row).and_then(|cells| cells.get(editor.column)).cloned().flatten();
+            let unchanged = original.as_deref() == Some(value.as_str()) && !self.markers.defaults.contains(&(editor.row, editor.column));
+            if !unchanged {
+                cx.emit(DataGridEvent::CellEdited {
+                    row: editor.row,
+                    column: editor.column,
+                    value: Some(value),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn edit_cell(&mut self, _: &EditCell, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(selection) = self.selection {
+            self.start_edit(selection.head.row, selection.head.column, window, cx);
+        }
+    }
+
+    fn selected_rows(&self) -> Vec<usize> {
+        self.selection
+            .map(|selection| selection.rows().filter(|row| *row < self.rows.len()).collect())
+            .unwrap_or_default()
+    }
+
+    fn delete_rows(&mut self, _: &DeleteRows, _: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.selected_rows();
+        if self.editable && !rows.is_empty() {
+            self.menu = None;
+            cx.emit(DataGridEvent::DeleteRows(rows));
         }
     }
 
@@ -271,6 +417,21 @@ impl DataGrid {
     }
 
     fn click_cell(&mut self, row: usize, column: usize, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.as_ref().is_some_and(|editor| editor.row == row && editor.column == column) {
+            return;
+        }
+        if self.editor.is_some() {
+            let value = self.editor.as_ref().map(|editor| editor.input.read(cx).text().to_string());
+            self.finish_edit(value, cx);
+        }
+        if event.modifiers().platform && self.link_columns.contains(&column) {
+            cx.emit(DataGridEvent::LinkClicked { row, column });
+            return;
+        }
+        if event.click_count() >= 2 {
+            self.start_edit(row, column, window, cx);
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         let position = CellPosition { row, column };
         let selection = match self.selection {
@@ -546,6 +707,73 @@ impl DataGrid {
             MenuTarget::Cells => {
                 let rows = self.selection.map_or(self.rows.len(), |selection| selection.row_count());
                 let noun = if rows == 1 { "Row" } else { "Rows" };
+                if let Some(head) = self.selection.map(|selection| selection.head) {
+                    if self.link_columns.contains(&head.column) {
+                        context_menu = context_menu
+                            .entry(
+                                ContextMenuEntry::item(
+                                    "Open Referenced Row",
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.menu = None;
+                                        cx.emit(DataGridEvent::LinkClicked { row: head.row, column: head.column });
+                                    }),
+                                )
+                                .shortcut("⌘click"),
+                            )
+                            .entry(ContextMenuEntry::Separator);
+                    }
+                    if self.editable && !self.markers.deleted.contains(&head.row) {
+                        context_menu = context_menu
+                            .entry(
+                                ContextMenuEntry::item(
+                                    "Edit Cell",
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.menu = None;
+                                        this.start_edit(head.row, head.column, window, cx);
+                                    }),
+                                )
+                                .shortcut("↵"),
+                            )
+                            .entry(ContextMenuEntry::item(
+                                "Set NULL",
+                                cx.listener(move |this, _, _, cx| {
+                                    this.menu = None;
+                                    cx.emit(DataGridEvent::CellEdited { row: head.row, column: head.column, value: None });
+                                }),
+                            ));
+                        if self.markers.inserted.contains(&head.row) {
+                            context_menu = context_menu.entry(ContextMenuEntry::item(
+                                "Set DEFAULT",
+                                cx.listener(move |this, _, _, cx| {
+                                    this.menu = None;
+                                    cx.emit(DataGridEvent::CellSetToDefault { row: head.row, column: head.column });
+                                }),
+                            ));
+                        }
+                        let selected = self.selected_rows();
+                        let duplicate_rows = selected.clone();
+                        context_menu = context_menu
+                            .entry(ContextMenuEntry::item(
+                                format!("Duplicate {noun}"),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.menu = None;
+                                    cx.emit(DataGridEvent::DuplicateRows(duplicate_rows.clone()));
+                                }),
+                            ))
+                            .entry(
+                                ContextMenuEntry::item(
+                                    format!("Delete {noun}"),
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.menu = None;
+                                        cx.emit(DataGridEvent::DeleteRows(selected.clone()));
+                                    }),
+                                )
+                                .shortcut("⌘⌫")
+                                .destructive(),
+                            )
+                            .entry(ContextMenuEntry::Separator);
+                    }
+                }
                 context_menu = context_menu
                     .entry(
                         ContextMenuEntry::item(
@@ -658,6 +886,8 @@ impl DataGrid {
             .filter_map(|row_index| {
                 let cells = self.rows.get(row_index)?;
                 let row_selected = self.selection.is_some_and(|selection| selection.contains_row(row_index));
+                let row_deleted = self.markers.deleted.contains(&row_index);
+                let row_inserted = self.markers.inserted.contains(&row_index);
                 let whole_row = row_selected && self.selection.is_some_and(|selection| selection.whole_rows);
                 let row = div()
                     .id(("grid-row", row_index))
@@ -666,6 +896,8 @@ impl DataGrid {
                     .border_b_1()
                     .border_color(colors.border_subtle)
                     .when(row_index % 2 == 1, |row| row.bg(colors.surface))
+                    .when(row_inserted, |row| row.bg(colors.success.opacity(0.12)))
+                    .when(row_deleted, |row| row.bg(colors.danger.opacity(0.14)).line_through())
                     .when(whole_row, |row| row.bg(colors.selection.opacity(0.55)))
                     .child(
                         div()
@@ -682,7 +914,13 @@ impl DataGrid {
                             .when(row_selected, |cell| cell.bg(colors.selection.opacity(0.7)))
                             .border_r_1()
                             .border_color(colors.border_subtle)
-                            .child((self.first_row_number + row_index).to_string())
+                            .child(if row_inserted {
+                                "+".to_string()
+                            } else if row_deleted {
+                                "−".to_string()
+                            } else {
+                                (self.first_row_number + row_index).to_string()
+                            })
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 this.click_row_number(row_index, event, window, cx)
                             })),
@@ -700,7 +938,16 @@ impl DataGrid {
                         let is_head = self
                             .selection
                             .is_some_and(|selection| selection.head == CellPosition { row: row_index, column: column_index });
+                        let edited = self.markers.edited.contains(&(row_index, column_index));
+                        let shows_default = self.markers.defaults.contains(&(row_index, column_index));
+                        let is_link = self.link_columns.contains(&column_index);
+                        let editing = self
+                            .editor
+                            .as_ref()
+                            .filter(|editor| editor.row == row_index && editor.column == column_index)
+                            .map(|editor| editor.input.clone());
                         let content = match cell {
+                            _ if shows_default => div().italic().text_color(colors.text_faint).child("DEFAULT"),
                             Some(text) => {
                                 let color = match column.kind {
                                     ColumnKind::Boolean if matches!(text.as_ref(), "t" | "true" | "1") => colors.success,
@@ -710,7 +957,8 @@ impl DataGrid {
                                     ColumnKind::Number => colors.warning,
                                     _ => colors.text,
                                 };
-                                div().truncate().text_color(color).child(single_line(&text))
+                                let color = if is_link { colors.accent } else { color };
+                                div().truncate().text_color(color).when(is_link, |cell| cell.underline()).child(single_line(&text))
                             }
                             None => div().italic().text_color(colors.text_faint).child(NULL_LABEL),
                         };
@@ -728,9 +976,11 @@ impl DataGrid {
                             .font_family(mono.clone())
                             .text_xs()
                             .when(is_match, |cell| cell.bg(colors.warning.opacity(0.22)))
+                            .when(edited, |cell| cell.bg(colors.warning.opacity(0.30)))
                             .when(in_selection, |cell| cell.bg(colors.selection.opacity(0.55)))
                             .when(is_head, |cell| cell.border_1().border_color(colors.accent))
-                            .child(content)
+                            .when_some(editing.clone(), |cell, input| cell.px_0().child(input))
+                            .when(editing.is_none(), |cell| cell.child(content))
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 this.click_cell(row_index, column_index, event, window, cx)
                             }))
@@ -775,6 +1025,8 @@ impl Render for DataGrid {
             .on_action(cx.listener(Self::copy_selection))
             .on_action(cx.listener(|this, _: &CopyRowsAsTsv, _, cx| this.copy_rows(CopyFormat::Tsv, cx)))
             .on_action(cx.listener(Self::select_all_rows))
+            .on_action(cx.listener(Self::edit_cell))
+            .on_action(cx.listener(Self::delete_rows))
             .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(-1, 0, false, cx)))
             .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(1, 0, false, cx)))
             .on_action(cx.listener(|this, _: &MoveLeft, _, cx| this.step(0, -1, false, cx)))

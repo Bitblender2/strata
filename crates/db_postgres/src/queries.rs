@@ -40,11 +40,28 @@ pub const FOREIGN_KEYS: &str = "SELECT con.conname::text, \
             COALESCE((SELECT string_agg(a.attname::text, ', ' ORDER BY k.ord) \
              FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) \
              JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum), ''), \
-            con.confrelid::regclass::text, \
+            rn.nspname::text, rc.relname::text, \
             COALESCE((SELECT string_agg(a.attname::text, ', ' ORDER BY k.ord) \
              FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord) \
              JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum), '') \
-     FROM pg_constraint con WHERE con.conrelid = $1 AND con.contype = 'f' ORDER BY con.conname";
+     FROM pg_constraint con \
+     JOIN pg_class rc ON rc.oid = con.confrelid JOIN pg_namespace rn ON rn.oid = rc.relnamespace \
+     WHERE con.conrelid = $1 AND con.contype = 'f' ORDER BY con.conname";
+
+pub const TRIGGERS: &str = "SELECT t.tgname::text, pg_get_triggerdef(t.oid, true)::text FROM pg_trigger t \
+     WHERE t.tgrelid = $1 AND NOT t.tgisinternal ORDER BY t.tgname";
+
+pub const RELATION_KIND: &str = "SELECT relkind::text FROM pg_class WHERE oid = $1";
+
+pub const VIEW_DEFINITION: &str = "SELECT pg_get_viewdef($1::oid, true)::text";
+
+pub const CONSTRAINTS: &str = "SELECT conname::text, pg_get_constraintdef(oid, true)::text FROM pg_constraint \
+     WHERE conrelid = $1 AND contype IN ('p', 'u', 'c', 'f', 'x') \
+     ORDER BY CASE contype WHEN 'p' THEN 0 WHEN 'u' THEN 1 WHEN 'c' THEN 2 WHEN 'f' THEN 3 ELSE 4 END, conname";
+
+pub const STANDALONE_INDEXES: &str = "SELECT pg_get_indexdef(i.indexrelid)::text FROM pg_index i \
+     WHERE i.indrelid = $1 AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid) \
+     ORDER BY 1";
 
 pub const ESTIMATED_ROWS: &str = "SELECT CASE WHEN reltuples < 0 THEN NULL ELSE reltuples::bigint END \
      FROM pg_class WHERE oid = $1";

@@ -1,10 +1,12 @@
+mod editing;
+mod structure;
+
 use std::time::{Duration, Instant};
 
 use db_core::{DriverKind, Filter, FilterOperator, PageRequest, SortDirection, SortOrder, TableDetails};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, Focusable, FontWeight, SharedString, Subscription,
-    Window, div,
-    prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
+    SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use grid::{ColumnKind, ColumnSpec, DataGrid, DataGridEvent, GridSort, InsertTargetSpec};
 use settings::AppSettings;
@@ -13,12 +15,27 @@ use transfer::IdentifierQuote;
 use ui::{Button, ButtonVariant, Dropdown, TextInput, TextInputEvent, ToastKind, dropdown};
 
 use crate::explorer::TableTarget;
+use editing::{PendingChanges, Review};
+use structure::SchemaFormState;
 
+actions!(table_view, [ReviewChanges]);
+
+const KEY_CONTEXT: &str = "TableView";
 const VALUE_PANEL_WIDTH: f32 = 340.;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("cmd-s", ReviewChanges, Some(KEY_CONTEXT))]);
+}
+
 pub enum TableViewEvent {
     Toast(ToastKind, SharedString),
+    OpenReferenced {
+        database: String,
+        schema: String,
+        table: String,
+        filters: Vec<Filter>,
+    },
 }
 
 struct FilterRow {
@@ -33,6 +50,8 @@ enum Section {
     Columns,
     Indexes,
     ForeignKeys,
+    Triggers,
+    Ddl,
 }
 
 enum Load<T> {
@@ -48,11 +67,13 @@ struct PageInfo {
 }
 
 pub struct TableView {
+    focus_handle: FocusHandle,
     target: TableTarget,
     section: Section,
     details: Load<TableDetails>,
     grid: Entity<DataGrid>,
     page: Load<PageInfo>,
+    page_rows: Vec<Vec<Option<String>>>,
     column_names: Vec<String>,
     offset: u64,
     sort: Option<SortOrder>,
@@ -66,13 +87,17 @@ pub struct TableView {
     exact_count: Option<Load<i64>>,
     page_generation: usize,
     page_abort: Option<db_runtime::AbortHandle>,
+    pending: PendingChanges,
+    review: Option<Review>,
+    schema_form: Option<SchemaFormState>,
+    ddl: Option<Load<String>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<TableViewEvent> for TableView {}
 
 impl TableView {
-    pub fn new(target: TableTarget, cx: &mut Context<Self>) -> Self {
+    pub fn new(target: TableTarget, filters: Vec<Filter>, cx: &mut Context<Self>) -> Self {
         let grid = cx.new(DataGrid::new);
         let quote = match target.session.driver() {
             DriverKind::Postgres => IdentifierQuote::Double,
@@ -91,24 +116,32 @@ impl TableView {
             TextInputEvent::Submitted(text) => this.apply_search(text.to_string(), cx),
             TextInputEvent::Cancelled => input.update(cx, |input, cx| input.set_text("", cx)),
         });
-        let subscription = cx.subscribe(&grid, |this, _, event: &DataGridEvent, cx| match event {
+        let grid_subscription = cx.subscribe(&grid, |this, _, event: &DataGridEvent, cx| match event {
             DataGridEvent::SortChanged(sort) => this.apply_sort(*sort, cx),
             DataGridEvent::SelectionChanged => cx.notify(),
             DataGridEvent::Copied { rows, format } => {
                 let noun = if *rows == 1 { "row" } else { "rows" };
                 cx.emit(TableViewEvent::Toast(ToastKind::Info, format!("Copied {rows} {noun} ({format})").into()));
             }
+            DataGridEvent::CellEdited { row, column, value } => this.edit_cell(*row, *column, value.clone(), cx),
+            DataGridEvent::CellSetToDefault { row, column } => this.set_default(*row, *column, cx),
+            DataGridEvent::EditRefused { reason } => cx.emit(TableViewEvent::Toast(ToastKind::Info, reason.clone())),
+            DataGridEvent::DuplicateRows(rows) => this.duplicate_rows(rows.clone(), cx),
+            DataGridEvent::DeleteRows(rows) => this.delete_rows(rows.clone(), cx),
+            DataGridEvent::LinkClicked { row, column } => this.follow_reference(*row, *column, cx),
         });
         let mut view = Self {
+            focus_handle: cx.focus_handle(),
             target,
             section: Section::Data,
             details: Load::Loading,
             grid,
             page: Load::Loading,
+            page_rows: Vec::new(),
             column_names: Vec::new(),
             offset: 0,
             sort: None,
-            filters: Vec::new(),
+            filters,
             search: None,
             search_input,
             search_generation: 0,
@@ -118,7 +151,11 @@ impl TableView {
             exact_count: None,
             page_generation: 0,
             page_abort: None,
-            _subscriptions: vec![subscription, search_subscription],
+            pending: PendingChanges::default(),
+            review: None,
+            schema_form: None,
+            ddl: None,
+            _subscriptions: vec![grid_subscription, search_subscription],
         };
         view.load_details(cx);
         view.load_page(cx);
@@ -126,7 +163,34 @@ impl TableView {
     }
 
     pub fn title(&self) -> SharedString {
-        self.target.table.clone().into()
+        let marker = if self.pending.is_empty() { "" } else { " •" };
+        format!("{}{marker}", self.target.table).into()
+    }
+
+    pub fn target(&self) -> &TableTarget {
+        &self.target
+    }
+
+    pub fn set_external_filters(&mut self, filters: Vec<Filter>, cx: &mut Context<Self>) {
+        if !self.guard_pending(cx) {
+            return;
+        }
+        self.section = Section::Data;
+        self.filter_rows.clear();
+        self.filter_bar_open = false;
+        self.filters = filters;
+        self.reload_from_start(cx);
+    }
+
+    fn guard_pending(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.pending.is_empty() {
+            return true;
+        }
+        cx.emit(TableViewEvent::Toast(
+            ToastKind::Info,
+            "Apply (⌘S) or discard your pending changes first".into(),
+        ));
+        false
     }
 
     fn page_size(cx: &App) -> u32 {
@@ -134,7 +198,6 @@ impl TableView {
     }
 
     fn load_details(&mut self, cx: &mut Context<Self>) {
-        self.details = Load::Loading;
         let target = self.target.clone();
         let task = db_runtime::spawn(cx, async move {
             target
@@ -149,6 +212,7 @@ impl TableView {
                     Ok(details) => Load::Ready(details),
                     Err(error) => Load::Failed(format!("{error:#}").into()),
                 };
+                this.sync_editing(cx);
                 cx.notify();
             })
             .ok();
@@ -196,9 +260,15 @@ impl TableView {
                             elapsed: started.elapsed(),
                         });
                         this.column_names = page.columns.clone();
+                        this.page_rows = page.rows.clone();
+                        this.pending = PendingChanges::default();
                         let specs = this.column_specs(&page.columns);
                         let first_row = usize::try_from(offset).unwrap_or(usize::MAX).saturating_add(1);
-                        this.grid.update(cx, |grid, cx| grid.set_data(specs, page.rows, first_row, cx));
+                        this.grid.update(cx, |grid, cx| {
+                            grid.set_data(specs, page.rows, first_row, cx);
+                            grid.set_markers(grid::GridMarkers::default(), cx);
+                        });
+                        this.sync_editing(cx);
                     }
                     Err(error) => this.page = Load::Failed(format!("{error:#}").into()),
                 }
@@ -279,7 +349,7 @@ impl TableView {
             self.filter_rows.remove(index);
             if self.filter_rows.is_empty() {
                 self.filter_bar_open = false;
-                if !self.filters.is_empty() {
+                if !self.filters.is_empty() && self.guard_pending(cx) {
                     self.filters.clear();
                     self.reload_from_start(cx);
                 }
@@ -289,6 +359,9 @@ impl TableView {
     }
 
     fn apply_filters(&mut self, cx: &mut Context<Self>) {
+        if !self.guard_pending(cx) {
+            return;
+        }
         let columns = self.column_names_for_filters();
         self.filters = self
             .filter_rows
@@ -304,6 +377,9 @@ impl TableView {
     }
 
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
+        if !self.guard_pending(cx) {
+            return;
+        }
         self.filter_rows.clear();
         self.filter_bar_open = false;
         if !self.filters.is_empty() {
@@ -331,7 +407,7 @@ impl TableView {
     fn apply_search(&mut self, text: String, cx: &mut Context<Self>) {
         self.search_generation += 1;
         let term = Some(text.trim().to_string()).filter(|term| !term.is_empty());
-        if term == self.search {
+        if term == self.search || !self.guard_pending(cx) {
             return;
         }
         self.search = term.clone();
@@ -381,6 +457,9 @@ impl TableView {
     }
 
     fn apply_sort(&mut self, sort: Option<GridSort>, cx: &mut Context<Self>) {
+        if !self.guard_pending(cx) {
+            return;
+        }
         self.sort = sort.and_then(|sort| {
             Some(SortOrder {
                 column: self.column_names.get(sort.column)?.clone(),
@@ -392,15 +471,33 @@ impl TableView {
     }
 
     fn change_page(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.guard_pending(cx) {
+            return;
+        }
         let size = u64::from(Self::page_size(cx));
         self.offset = if forward { self.offset + size } else { self.offset.saturating_sub(size) };
         self.load_page(cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.guard_pending(cx) {
+            return;
+        }
         self.exact_count = None;
+        self.ddl = None;
         self.load_details(cx);
         self.load_page(cx);
+        if self.section == Section::Ddl {
+            self.load_ddl(cx);
+        }
+    }
+
+    fn select_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        if section == Section::Ddl && self.ddl.is_none() {
+            self.load_ddl(cx);
+        }
+        cx.notify();
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -434,7 +531,12 @@ impl TableView {
     fn render_sections(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
         let counts = match &self.details {
-            Load::Ready(details) => Some((details.columns.len(), details.indexes.len(), details.foreign_keys.len())),
+            Load::Ready(details) => Some((
+                details.columns.len(),
+                details.indexes.len(),
+                details.foreign_keys.len(),
+                details.triggers.len(),
+            )),
             _ => None,
         };
         let label = |name: &str, count: Option<usize>| match count {
@@ -446,6 +548,8 @@ impl TableView {
             (Section::Columns, label("Columns", counts.map(|counts| counts.0))),
             (Section::Indexes, label("Indexes", counts.map(|counts| counts.1))),
             (Section::ForeignKeys, label("Foreign Keys", counts.map(|counts| counts.2))),
+            (Section::Triggers, label("Triggers", counts.map(|counts| counts.3))),
+            (Section::Ddl, "DDL".to_string()),
         ];
         div()
             .flex()
@@ -465,10 +569,7 @@ impl TableView {
                     .text_color(if active { colors.text } else { colors.text_muted })
                     .hover(move |style| style.text_color(colors.text))
                     .child(text)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.section = section;
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_section(section, cx)))
             }))
     }
 
@@ -533,6 +634,38 @@ impl TableView {
             )
     }
 
+    fn render_filter_chips(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let summary = self
+            .filters
+            .iter()
+            .map(|filter| {
+                if filter.operator.needs_value() {
+                    format!("{} {} {}", filter.column, filter.operator.label(), filter.value)
+                } else {
+                    format!("{} {}", filter.column, filter.operator.label())
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("  AND  ");
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(colors.selection.opacity(0.4))
+            .text_xs()
+            .text_color(colors.text)
+            .child(format!("WHERE {summary}"))
+            .child(
+                Button::new("filter-chips-clear", "Clear")
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_filters(cx))),
+            )
+    }
+
     fn render_value_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
         let mono = cx.theme().mono_font.clone();
@@ -555,12 +688,7 @@ impl TableView {
                     .flex_col()
                     .gap_2()
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(colors.text).child(cell.column.clone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(colors.text_faint)
-                            .child(format!("{} · {characters} characters", cell.data_type)),
-                    )
+                    .child(div().text_xs().text_color(colors.text_faint).child(format!("{} · {characters} characters", cell.data_type)))
                     .child(
                         div()
                             .p_2()
@@ -574,14 +702,12 @@ impl TableView {
                             .child(text),
                     )
                     .child(
-                        div().flex().gap_2().child(
-                            Button::new("value-copy", "Copy value")
-                                .disabled(is_null)
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                                    cx.emit(TableViewEvent::Toast(ToastKind::Info, "Copied value".into()));
-                                })),
-                        ),
+                        div().flex().gap_2().child(Button::new("value-copy", "Copy value").disabled(is_null).on_click(cx.listener(
+                            move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                                cx.emit(TableViewEvent::Toast(ToastKind::Info, "Copied value".into()));
+                            },
+                        ))),
                     )
                     .when(characters >= db_core::MAX_CELL_CHARS as usize, |panel| {
                         panel.child(
@@ -608,8 +734,65 @@ impl TableView {
             .child(body)
     }
 
+    fn render_edit_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let blocker = self.editing_blocker();
+        let pending = self.pending.count();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(blocker.is_none(), |bar| {
+                        bar.child(
+                            Button::new("table-add-row", "+ Row")
+                                .variant(ButtonVariant::Ghost)
+                                .on_click(cx.listener(|this, _, _, cx| this.add_row(cx))),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(colors.text_faint)
+                                .child("Double-click a cell to edit · right-click for NULL, duplicate, delete"),
+                        )
+                    })
+                    .when_some(blocker, |bar, reason| bar.child(div().text_xs().text_color(colors.text_faint).child(reason))),
+            )
+            .when(pending > 0, |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(colors.warning)
+                                .child(format!("{pending} pending change{}", if pending == 1 { "" } else { "s" })),
+                        )
+                        .child(
+                            Button::new("table-discard", "Discard")
+                                .variant(ButtonVariant::Ghost)
+                                .on_click(cx.listener(|this, _, _, cx| this.discard_changes(cx))),
+                        )
+                        .child(
+                            Button::new("table-review", "Review & Apply")
+                                .variant(ButtonVariant::Primary)
+                                .shortcut("⌘S")
+                                .on_click(cx.listener(|this, _, _, cx| this.open_review(cx))),
+                        ),
+                )
+            })
+    }
+
     fn render_data(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors;
+        let has_pending = !self.pending.is_empty();
         let estimate = match &self.details {
             Load::Ready(details) if self.filters.is_empty() && self.search.is_none() => details.estimated_rows,
             _ => None,
@@ -683,10 +866,7 @@ impl TableView {
                     .flex()
                     .gap_2()
                     .when(loading, |bar| {
-                        bar.child(
-                            Button::new("table-cancel", "Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel_page(cx))),
-                        )
+                        bar.child(Button::new("table-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_page(cx))))
                     })
                     .child(
                         Button::new("table-count", "Count rows")
@@ -704,12 +884,12 @@ impl TableView {
                     )
                     .child(
                         Button::new("table-previous", "‹ Previous")
-                            .disabled(loading || self.offset == 0)
+                            .disabled(loading || self.offset == 0 || has_pending)
                             .on_click(cx.listener(|this, _, _, cx| this.change_page(false, cx))),
                     )
                     .child(
                         Button::new("table-next", "Next ›")
-                            .disabled(loading || !has_more)
+                            .disabled(loading || !has_more || has_pending)
                             .on_click(cx.listener(|this, _, _, cx| this.change_page(true, cx))),
                     ),
             );
@@ -727,6 +907,8 @@ impl TableView {
             .min_h_0()
             .child(toolbar)
             .when(self.filter_bar_open && !self.filter_rows.is_empty(), |data| data.child(self.render_filter_bar(cx)))
+            .when(self.filter_rows.is_empty() && !self.filters.is_empty(), |data| data.child(self.render_filter_chips(cx)))
+            .child(self.render_edit_bar(cx))
             .child(
                 div()
                     .flex()
@@ -736,168 +918,14 @@ impl TableView {
                     .child(div().flex_1().min_w_0().h_full().child(grid_area))
                     .when(self.value_panel_open, |row| row.child(self.render_value_panel(cx))),
             )
-            .child(div().text_xs().text_color(colors.text_faint).child(
-                "Search matches any column (Esc clears) · click a header to sort, right-click it to hide or move · drag header edges to resize · shift-click or ⇧↑↓ to select rows · right-click cells to copy as TSV, CSV, JSON or INSERT",
-            ))
-            .into_any_element()
-    }
-
-    fn render_structure(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors;
-        let details = match &self.details {
-            Load::Loading => return div().text_sm().text_color(colors.text_muted).child("Loading structure…").into_any_element(),
-            Load::Failed(message) => return div().text_sm().text_color(colors.danger).child(message.clone()).into_any_element(),
-            Load::Ready(details) => details,
-        };
-        let content = match self.section {
-            Section::Columns => columns_table(details, cx),
-            Section::Indexes => indexes_table(details, cx),
-            Section::ForeignKeys => foreign_keys_table(details, cx),
-            Section::Data => return div().into_any_element(),
-        };
-        div()
-            .id("table-structure")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(content)
             .into_any_element()
     }
 }
 
-struct Column {
-    title: &'static str,
-    width: Option<f32>,
-}
-
-fn table(columns: &[Column], rows: Vec<Vec<SharedString>>, empty: &'static str, cx: &App) -> AnyElement {
-    let colors = cx.theme().colors;
-    if rows.is_empty() {
-        return div().text_sm().text_color(colors.text_faint).child(empty).into_any_element();
+impl Focusable for TableView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
     }
-    let cell = |text: SharedString, width: Option<f32>| {
-        let base = div().px_2().py_1().truncate().child(text);
-        match width {
-            Some(width) => base.w(px(width)).flex_none(),
-            None => base.flex_1().min_w_0(),
-        }
-    };
-    let header = div()
-        .flex()
-        .bg(colors.elevated)
-        .border_b_1()
-        .border_color(colors.border)
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(colors.text_muted)
-        .children(columns.iter().map(|column| cell(column.title.into(), column.width)));
-    let body = rows.into_iter().enumerate().map(|(index, row)| {
-        div()
-            .flex()
-            .text_sm()
-            .text_color(colors.text)
-            .when(index % 2 == 1, |line| line.bg(colors.surface))
-            .border_b_1()
-            .border_color(colors.border_subtle)
-            .children(row.into_iter().zip(columns).map(|(text, column)| cell(text, column.width)))
-    });
-    div()
-        .rounded_md()
-        .border_1()
-        .border_color(colors.border)
-        .overflow_hidden()
-        .child(header)
-        .children(body)
-        .into_any_element()
-}
-
-fn columns_table(details: &TableDetails, cx: &App) -> AnyElement {
-    let rows = details
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(index, column)| {
-            let mut flags = Vec::new();
-            if column.is_primary_key {
-                flags.push("PK".to_string());
-            }
-            if let Some(extra) = &column.extra {
-                flags.push(extra.clone());
-            }
-            vec![
-                (index + 1).to_string().into(),
-                column.name.clone().into(),
-                column.data_type.clone().into(),
-                if column.nullable { "yes" } else { "no" }.into(),
-                column.default.clone().unwrap_or_default().into(),
-                flags.join(", ").into(),
-            ]
-        })
-        .collect();
-    table(
-        &[
-            Column { title: "#", width: Some(36.) },
-            Column { title: "Name", width: Some(200.) },
-            Column { title: "Type", width: Some(180.) },
-            Column { title: "Null", width: Some(56.) },
-            Column { title: "Default", width: None },
-            Column { title: "Key / Extra", width: Some(160.) },
-        ],
-        rows,
-        "No columns",
-        cx,
-    )
-}
-
-fn indexes_table(details: &TableDetails, cx: &App) -> AnyElement {
-    let rows = details
-        .indexes
-        .iter()
-        .map(|index| {
-            let kind = if index.is_primary {
-                "primary"
-            } else if index.is_unique {
-                "unique"
-            } else {
-                "index"
-            };
-            vec![index.name.clone().into(), index.columns.clone().into(), kind.into()]
-        })
-        .collect();
-    table(
-        &[
-            Column { title: "Name", width: Some(260.) },
-            Column { title: "Columns", width: None },
-            Column { title: "Kind", width: Some(90.) },
-        ],
-        rows,
-        "This table has no indexes.",
-        cx,
-    )
-}
-
-fn foreign_keys_table(details: &TableDetails, cx: &App) -> AnyElement {
-    let rows = details
-        .foreign_keys
-        .iter()
-        .map(|key| {
-            vec![
-                key.name.clone().into(),
-                key.columns.clone().into(),
-                format!("{} ({})", key.referenced_table, key.referenced_columns).into(),
-            ]
-        })
-        .collect();
-    table(
-        &[
-            Column { title: "Name", width: Some(260.) },
-            Column { title: "Columns", width: Some(200.) },
-            Column { title: "References", width: None },
-        ],
-        rows,
-        "This table has no foreign keys.",
-        cx,
-    )
 }
 
 fn format_elapsed(elapsed: Duration) -> String {
@@ -933,6 +961,7 @@ fn format_count(value: i64) -> String {
     if value < 0 { format!("-{grouped}") } else { grouped }
 }
 
+
 impl Render for TableView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.section {
@@ -940,6 +969,9 @@ impl Render for TableView {
             _ => self.render_structure(cx),
         };
         div()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &ReviewChanges, _, cx| this.open_review(cx)))
             .flex()
             .flex_col()
             .gap_3()
@@ -950,6 +982,8 @@ impl Render for TableView {
             .child(self.render_header(cx))
             .child(self.render_sections(cx))
             .child(content)
+            .children(self.render_review(cx))
+            .children(self.render_schema_form(cx))
     }
 }
 

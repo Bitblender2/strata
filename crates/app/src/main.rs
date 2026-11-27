@@ -35,6 +35,7 @@ fn main() {
         grid::bind_keys(cx);
         editor::bind_keys(cx);
         query::bind_keys(cx);
+        table_view::bind_keys(cx);
         command_palette::bind_keys(cx);
         keymap::init(cx);
         menus::init(cx);

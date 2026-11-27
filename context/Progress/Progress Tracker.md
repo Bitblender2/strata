@@ -12,7 +12,7 @@ Tick a box when a deliverable is merged and demoed. Update the module's `status`
 | [[Phase 1 - Connections & Explorer\|1 · Connections & Explorer]] | 7 | 7 |
 | [[Phase 2 - Data Browser\|2 · Data Browser]] | 7 | 7 |
 | [[Phase 3 - SQL Editor\|3 · SQL Editor]] | 8 | 8 |
-| [[Phase 4 - Editing & Structure\|4 · Editing & Structure]] | 0 | 6 |
+| [[Phase 4 - Editing & Structure\|4 · Editing & Structure]] | 6 | 6 |
 | [[Phase 5 - Power Tools\|5 · Power Tools]] | 0 | 7 |
 | [[Phase 6 - AI Assist\|6 · AI Assist]] | 0 | 7 |
 | [[Phase 7 - Agent\|7 · Agent]] | 0 | 6 |
@@ -68,12 +68,12 @@ Modules: [[SQL Editor]], [[SQL Language]], [[Query History]], [[Saved Queries]],
 ## Phase 4 — Editing & Structure
 Modules: [[Inline Editing]], [[Structure Editor]], [[FK Navigation]], [[Transactions]]
 
-- [ ] Inline cell edit with pending-changes buffer (review → apply / discard)
-- [ ] Insert / duplicate / delete rows; generated SQL preview
-- [ ] Transaction mode: manual commit / rollback indicator
-- [ ] Structure tab: columns, indexes, FKs, triggers, DDL view
-- [ ] Alter table via forms with DDL preview before apply
-- [ ] Click FK value → jump to referenced row
+- [x] Inline cell edit with pending-changes buffer (review → apply / discard)
+- [x] Insert / duplicate / delete rows; generated SQL preview
+- [x] Transaction mode: manual commit / rollback indicator
+- [x] Structure tab: columns, indexes, FKs, triggers, DDL view
+- [x] Alter table via forms with DDL preview before apply
+- [x] Click FK value → jump to referenced row
 
 ## Phase 5 — Power Tools
 Modules: [[SSH Tunnel]], [[SQLite Driver]], [[ER Diagram]], [[Explain Visualizer]], [[Server Monitor]], [[Users & Roles]], [[Backup & Restore]]
