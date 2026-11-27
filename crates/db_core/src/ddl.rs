@@ -30,7 +30,7 @@ pub enum SchemaChange {
 
 fn quote(name: &str, driver: DriverKind) -> String {
     match driver {
-        DriverKind::Postgres => format!("\"{}\"", name.replace('"', "\"\"")),
+        DriverKind::Postgres | DriverKind::Sqlite => format!("\"{}\"", name.replace('"', "\"\"")),
         DriverKind::MySql => format!("`{}`", name.replace('`', "``")),
     }
 }
@@ -73,7 +73,7 @@ pub fn schema_change_sql(change: &SchemaChange, table: &TableRef, driver: Driver
             vec![format!("CREATE {unique}INDEX {} ON {name} ({columns})", quote(index, driver))]
         }
         SchemaChange::DropIndex { name: index } => match driver {
-            DriverKind::Postgres => {
+            DriverKind::Postgres | DriverKind::Sqlite => {
                 let qualified = match table.qualifier {
                     Some(qualifier) => format!("{}.{}", quote(qualifier, driver), quote(index, driver)),
                     None => quote(index, driver),
@@ -95,6 +95,15 @@ fn alter_column(original: &ColumnInfo, updated: &ColumnDefinition, name: &str, d
     let default_changed = old_default != new_default;
     let mut statements = Vec::new();
     match driver {
+        DriverKind::Sqlite => {
+            if renamed {
+                statements.push(format!(
+                    "ALTER TABLE {name} RENAME COLUMN {} TO {}",
+                    quote(&original.name, driver),
+                    quote(&updated.name, driver)
+                ));
+            }
+        }
         DriverKind::Postgres => {
             let column = quote(&updated.name, driver);
             if renamed {

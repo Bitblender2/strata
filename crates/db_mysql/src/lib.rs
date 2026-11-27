@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use db_core::{
     BoxFuture, ColumnInfo, ConnectionConfig, DatabaseSession, DbObject, DriverKind, ForeignKeyInfo, IndexInfo,
     ExecuteRequest, ExecutionHandle, Filter, MAX_CELL_CHARS, Mutation, ObjectKind, PageRequest, QueryError, RowPage,
-    ServerInfo, SqlDialect, SslMode, StatementOutcome, StatementResult, TableDetails, TransactionSession, TriggerInfo,
+    ServerActivity, ServerInfo, SqlDialect, SslMode, StatementOutcome, StatementResult, TableDetails, TransactionSession, TriggerInfo,
     line_from_mysql_message, order_columns, where_clause,
 };
 use sqlx::Executor;
@@ -26,6 +26,8 @@ pub async fn connect(config: &ConnectionConfig, password: Option<String>) -> Res
         SslMode::Disable => MySqlSslMode::Disabled,
         SslMode::Prefer => MySqlSslMode::Preferred,
         SslMode::Require => MySqlSslMode::Required,
+        SslMode::VerifyCa => MySqlSslMode::VerifyCa,
+        SslMode::VerifyFull => MySqlSslMode::VerifyIdentity,
     };
     let mut options = MySqlConnectOptions::new()
         .host(&config.host)
@@ -37,6 +39,15 @@ pub async fn connect(config: &ConnectionConfig, password: Option<String>) -> Res
     }
     if let Some(database) = config.database.as_deref().filter(|database| !database.trim().is_empty()) {
         options = options.database(database);
+    }
+    if let Some(path) = config.tls.ca_path.as_deref().filter(|path| !path.is_empty()) {
+        options = options.ssl_ca(path);
+    }
+    if let Some(path) = config.tls.cert_path.as_deref().filter(|path| !path.is_empty()) {
+        options = options.ssl_client_cert(path);
+    }
+    if let Some(path) = config.tls.key_path.as_deref().filter(|path| !path.is_empty()) {
+        options = options.ssl_client_key(path);
     }
 
     let read_only = config.read_only;
@@ -198,6 +209,24 @@ impl TransactionSession for MySqlTransaction {
     fn rollback(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.finish("ROLLBACK").await })
     }
+}
+
+fn text_page(rows: &[sqlx::mysql::MySqlRow]) -> Result<RowPage> {
+    use sqlx::Column;
+    let columns: Vec<String> = rows
+        .first()
+        .map(|row| row.columns().iter().map(|column| column.name().to_string()).collect())
+        .unwrap_or_default();
+    let rows = rows
+        .iter()
+        .map(|row| (0..columns.len()).map(|index| row.try_get::<Option<String>, _>(index)).collect::<Result<Vec<_>, _>>())
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(RowPage { columns, rows, has_more: false })
+}
+
+fn mysql_account(role: &str) -> String {
+    let (user, host) = role.rsplit_once('@').unwrap_or((role, "%"));
+    format!("'{}'@'{}'", user.replace('\'', "''"), host.replace('\'', "''"))
 }
 
 struct MySqlDialect;
@@ -548,6 +577,38 @@ impl DatabaseSession for MySqlSession {
         })
     }
 
+    fn server_activity(&self) -> BoxFuture<'_, Result<ServerActivity>> {
+        Box::pin(async move {
+            let sessions = text_page(&sqlx::query(queries::ACTIVITY).fetch_all(&self.pool).await?)?;
+            let locks = match sqlx::query(queries::LOCK_WAITS).fetch_all(&self.pool).await {
+                Ok(rows) => text_page(&rows).ok(),
+                Err(_) => None,
+            };
+            Ok(ServerActivity { sessions, locks })
+        })
+    }
+
+    fn terminate(&self, session_id: i64, query_only: bool) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let id = u64::try_from(session_id)?;
+            let statement = if query_only { format!("KILL QUERY {id}") } else { format!("KILL {id}") };
+            self.pool.execute(statement.as_str()).await?;
+            Ok(())
+        })
+    }
+
+    fn list_roles(&self) -> BoxFuture<'_, Result<RowPage>> {
+        Box::pin(async move { text_page(&sqlx::query(queries::USERS).fetch_all(&self.pool).await?) })
+    }
+
+    fn role_grants(&self, role: String) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async move {
+            let statement = format!("SHOW GRANTS FOR {}", mysql_account(&role));
+            let rows = Executor::fetch_all(&self.pool, statement.as_str()).await?;
+            rows.iter().map(|row| Ok(cell_text(row, 0)?.unwrap_or_default())).collect()
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move { self.pool.close().await })
     }
@@ -692,6 +753,13 @@ mod tests {
         }
         assert_eq!(results[2].outcome.as_ref().unwrap_err().line, Some(1));
         editing_round_trip(session.as_ref()).await;
+        let activity = session.server_activity().await.unwrap();
+        assert!(activity.sessions.columns.contains(&"id".to_string()));
+        let roles = session.list_roles().await.unwrap();
+        assert!(roles.rows.iter().any(|row| row[0].as_deref() == Some("root")));
+        let grants = session.role_grants("root@localhost".into()).await.unwrap();
+        assert!(grants.iter().any(|grant| grant.starts_with("GRANT")), "{grants:?}");
+        assert_eq!(mysql_account("o'neil@%"), "'o''neil'@'%'");
         session.close().await;
     }
 }

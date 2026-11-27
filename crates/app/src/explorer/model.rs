@@ -150,6 +150,7 @@ pub enum SessionState {
     Connected {
         session: Arc<dyn DatabaseSession>,
         server: ServerInfo,
+        tunnel: Option<Arc<net::Tunnel>>,
     },
     Failed(SharedString),
 }

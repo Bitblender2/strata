@@ -964,6 +964,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "db_sqlite"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "db_core",
+ "futures-util",
+ "sqlx",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "der"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2940,6 +2952,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "net"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "db_core",
+ "tracing",
 ]
 
 [[package]]
@@ -4922,10 +4943,12 @@ dependencies = [
  "db_mysql",
  "db_postgres",
  "db_runtime",
+ "db_sqlite",
  "editor",
  "gpui",
  "gpui_platform",
  "grid",
+ "net",
  "paths",
  "secrets",
  "serde_json",

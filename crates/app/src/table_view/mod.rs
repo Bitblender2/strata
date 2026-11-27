@@ -100,7 +100,7 @@ impl TableView {
     pub fn new(target: TableTarget, filters: Vec<Filter>, cx: &mut Context<Self>) -> Self {
         let grid = cx.new(DataGrid::new);
         let quote = match target.session.driver() {
-            DriverKind::Postgres => IdentifierQuote::Double,
+            DriverKind::Postgres | DriverKind::Sqlite => IdentifierQuote::Double,
             DriverKind::MySql => IdentifierQuote::Backtick,
         };
         let qualifier = if target.show_schema { target.schema.clone() } else { target.database.clone() };

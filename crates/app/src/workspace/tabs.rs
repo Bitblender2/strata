@@ -6,6 +6,7 @@ use crate::actions::NewQueryTab;
 use crate::connection_form::ConnectionForm;
 use crate::history_view::HistoryView;
 use crate::query::QueryTab;
+use crate::server_view::ServerView;
 use crate::table_view::TableView;
 
 #[derive(Clone)]
@@ -14,6 +15,7 @@ pub(super) enum TabKind {
     Gallery,
     Query { key: SharedString, view: Entity<QueryTab> },
     History { view: Entity<HistoryView> },
+    Server { key: SharedString, view: Entity<ServerView> },
     ConnectionForm { key: SharedString, title: SharedString, form: Entity<ConnectionForm> },
     Table { key: SharedString, view: Entity<TableView> },
 }
@@ -30,6 +32,7 @@ impl TabItem {
             TabKind::Gallery => "UI Gallery".into(),
             TabKind::Query { view, .. } => view.read(cx).title(),
             TabKind::History { .. } => "Query History".into(),
+            TabKind::Server { view, .. } => view.read(cx).title(),
             TabKind::ConnectionForm { title, .. } => title.clone(),
             TabKind::Table { view, .. } => view.read(cx).title(),
         }
@@ -40,7 +43,10 @@ impl TabItem {
             TabKind::Welcome => Some("welcome".into()),
             TabKind::Gallery => Some("gallery".into()),
             TabKind::History { .. } => Some("history".into()),
-            TabKind::Query { key, .. } | TabKind::ConnectionForm { key, .. } | TabKind::Table { key, .. } => Some(key.clone()),
+            TabKind::Query { key, .. }
+            | TabKind::ConnectionForm { key, .. }
+            | TabKind::Table { key, .. }
+            | TabKind::Server { key, .. } => Some(key.clone()),
         }
     }
 }

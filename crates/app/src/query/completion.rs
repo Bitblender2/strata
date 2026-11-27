@@ -33,7 +33,7 @@ pub fn quote_identifier(name: &str, driver: DriverKind) -> String {
         return name.to_string();
     }
     match driver {
-        DriverKind::Postgres => format!("\"{}\"", name.replace('"', "\"\"")),
+        DriverKind::Postgres | DriverKind::Sqlite => format!("\"{}\"", name.replace('"', "\"\"")),
         DriverKind::MySql => format!("`{}`", name.replace('`', "``")),
     }
 }

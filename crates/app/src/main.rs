@@ -10,6 +10,7 @@ mod keymap;
 mod logging;
 mod menus;
 mod query;
+mod server_view;
 mod table_view;
 mod workspace;
 

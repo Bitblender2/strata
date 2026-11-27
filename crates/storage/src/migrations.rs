@@ -1,7 +1,8 @@
 use anyhow::{Context as _, Result};
 use sqlx::SqlitePool;
 
-const MIGRATIONS: &[(i64, &str, &str)] = &[(
+const MIGRATIONS: &[(i64, &str, &str)] = &[
+    (
     1,
     "initial schema",
     "CREATE TABLE kv (
@@ -44,7 +45,17 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[(
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );",
-)];
+    ),
+    (2, "ssh and tls settings", MIGRATION_2),
+];
+
+const MIGRATION_2: &str = "ALTER TABLE connections ADD COLUMN ssh_host TEXT;
+    ALTER TABLE connections ADD COLUMN ssh_port INTEGER;
+    ALTER TABLE connections ADD COLUMN ssh_user TEXT;
+    ALTER TABLE connections ADD COLUMN ssh_key_path TEXT;
+    ALTER TABLE connections ADD COLUMN ssl_ca_path TEXT;
+    ALTER TABLE connections ADD COLUMN ssl_cert_path TEXT;
+    ALTER TABLE connections ADD COLUMN ssl_key_path TEXT;";
 
 #[cfg(test)]
 pub fn latest_version() -> i64 {

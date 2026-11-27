@@ -184,3 +184,9 @@ mod tests {
         assert_eq!(order_columns(&columns, Some(&unknown)), vec![("id".into(), SortDirection::Ascending)]);
     }
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerActivity {
+    pub sessions: RowPage,
+    pub locks: Option<RowPage>,
+}

@@ -65,3 +65,37 @@ pub const STANDALONE_INDEXES: &str = "SELECT pg_get_indexdef(i.indexrelid)::text
 
 pub const ESTIMATED_ROWS: &str = "SELECT CASE WHEN reltuples < 0 THEN NULL ELSE reltuples::bigint END \
      FROM pg_class WHERE oid = $1";
+
+pub const ACTIVITY: &str = "SELECT pid::text AS pid, usename::text AS \"user\", datname::text AS database, \
+            application_name::text AS application, COALESCE(client_addr::text, 'local') AS client, \
+            state::text AS state, (wait_event_type || ': ' || wait_event)::text AS waiting, \
+            to_char(now() - query_start, 'HH24:MI:SS')::text AS running_for, left(query, 500)::text AS query \
+     FROM pg_stat_activity WHERE backend_type = 'client backend' \
+     ORDER BY state = 'active' DESC, query_start NULLS LAST";
+
+pub const LOCK_WAITS: &str = "SELECT blocked.pid::text AS blocked_pid, blocked.usename::text AS blocked_user, \
+            blocking.pid::text AS blocking_pid, blocking.usename::text AS blocking_user, \
+            to_char(now() - blocked.query_start, 'HH24:MI:SS')::text AS waiting_for, \
+            left(blocked.query, 200)::text AS blocked_query, left(blocking.query, 200)::text AS blocking_query \
+     FROM pg_stat_activity blocked \
+     JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS waits(pid) ON true \
+     JOIN pg_stat_activity blocking ON blocking.pid = waits.pid";
+
+pub const ROLES: &str = "SELECT r.rolname::text AS role, r.rolsuper::text AS superuser, r.rolcanlogin::text AS can_login, \
+            r.rolcreatedb::text AS create_db, r.rolcreaterole::text AS create_role, \
+            r.rolreplication::text AS replication, r.rolconnlimit::text AS connection_limit, \
+            COALESCE(r.rolvaliduntil::text, '') AS valid_until, \
+            COALESCE((SELECT string_agg(g.rolname, ', ' ORDER BY g.rolname) FROM pg_auth_members m \
+                      JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid), '') AS member_of \
+     FROM pg_roles r WHERE r.rolname NOT LIKE 'pg\\_%' ORDER BY r.rolname";
+
+pub const ROLE_GRANTS: &str = "SELECT (table_schema || '.' || table_name || ': ' || \
+            string_agg(privilege_type, ', ' ORDER BY privilege_type))::text \
+     FROM information_schema.role_table_grants WHERE grantee = $1 \
+     GROUP BY table_schema, table_name ORDER BY table_schema, table_name LIMIT 1000";
+
+pub const ROLE_DATABASE_GRANTS: &str = "SELECT (d.datname || ': ' || \
+            concat_ws(', ', CASE WHEN has_database_privilege($1, d.datname, 'CONNECT') THEN 'CONNECT' END, \
+                            CASE WHEN has_database_privilege($1, d.datname, 'CREATE') THEN 'CREATE' END, \
+                            CASE WHEN has_database_privilege($1, d.datname, 'TEMP') THEN 'TEMP' END))::text \
+     FROM pg_database d WHERE d.datallowconn AND NOT d.datistemplate ORDER BY d.datname";

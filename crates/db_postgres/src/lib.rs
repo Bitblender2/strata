@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result};
 use db_core::{
     BoxFuture, ColumnInfo, ConnectionConfig, DatabaseSession, DbObject, DriverKind, ForeignKeyInfo, IndexInfo,
     ExecuteRequest, ExecutionHandle, Filter, MAX_CELL_CHARS, Mutation, ObjectKind, PageRequest, QueryError, RowPage,
-    ServerInfo, SqlDialect, SslMode, StatementOutcome, StatementResult, TableDetails, TransactionSession, TriggerInfo,
+    ServerActivity, ServerInfo, SqlDialect, SslMode, StatementOutcome, StatementResult, TableDetails, TransactionSession, TriggerInfo,
     line_for_offset, order_columns, where_clause,
 };
 use sqlx::Row;
@@ -37,6 +37,8 @@ impl PostgresSession {
             SslMode::Disable => PgSslMode::Disable,
             SslMode::Prefer => PgSslMode::Prefer,
             SslMode::Require => PgSslMode::Require,
+            SslMode::VerifyCa => PgSslMode::VerifyCa,
+            SslMode::VerifyFull => PgSslMode::VerifyFull,
         };
         let mut options = PgConnectOptions::new()
             .host(&config.host)
@@ -49,6 +51,15 @@ impl PostgresSession {
         }
         if config.read_only {
             options = options.options([("default_transaction_read_only", "on")]);
+        }
+        if let Some(path) = config.tls.ca_path.as_deref().filter(|path| !path.is_empty()) {
+            options = options.ssl_root_cert(path);
+        }
+        if let Some(path) = config.tls.cert_path.as_deref().filter(|path| !path.is_empty()) {
+            options = options.ssl_client_cert(path);
+        }
+        if let Some(path) = config.tls.key_path.as_deref().filter(|path| !path.is_empty()) {
+            options = options.ssl_client_key(path);
         }
         let default_database = config
             .database
@@ -258,6 +269,19 @@ impl TransactionSession for PostgresTransaction {
     fn rollback(&self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move { self.finish("ROLLBACK").await })
     }
+}
+
+fn text_page(rows: &[sqlx::postgres::PgRow]) -> Result<RowPage> {
+    use sqlx::Column;
+    let columns: Vec<String> = rows
+        .first()
+        .map(|row| row.columns().iter().map(|column| column.name().to_string()).collect())
+        .unwrap_or_default();
+    let rows = rows
+        .iter()
+        .map(|row| (0..columns.len()).map(|index| row.try_get::<Option<String>, _>(index)).collect::<Result<Vec<_>, _>>())
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(RowPage { columns, rows, has_more: false })
 }
 
 struct PostgresDialect;
@@ -611,6 +635,48 @@ impl DatabaseSession for PostgresSession {
         })
     }
 
+    fn server_activity(&self) -> BoxFuture<'_, Result<ServerActivity>> {
+        Box::pin(async move {
+            let pool = self.pool(&self.default_database).await?;
+            let sessions = text_page(&sqlx::query(queries::ACTIVITY).fetch_all(&pool).await?)?;
+            let locks = text_page(&sqlx::query(queries::LOCK_WAITS).fetch_all(&pool).await?).ok();
+            Ok(ServerActivity { sessions, locks })
+        })
+    }
+
+    fn terminate(&self, session_id: i64, query_only: bool) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let pool = self.pool(&self.default_database).await?;
+            let function = if query_only { "pg_cancel_backend" } else { "pg_terminate_backend" };
+            let done: bool = sqlx::query_scalar(&format!("SELECT {function}($1)"))
+                .bind(i32::try_from(session_id)?)
+                .fetch_one(&pool)
+                .await?;
+            if !done {
+                anyhow::bail!("Postgres refused to signal session {session_id}");
+            }
+            Ok(())
+        })
+    }
+
+    fn list_roles(&self) -> BoxFuture<'_, Result<RowPage>> {
+        Box::pin(async move {
+            let pool = self.pool(&self.default_database).await?;
+            text_page(&sqlx::query(queries::ROLES).fetch_all(&pool).await?)
+        })
+    }
+
+    fn role_grants(&self, role: String) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async move {
+            let pool = self.pool(&self.default_database).await?;
+            let mut grants: Vec<String> = sqlx::query_scalar(queries::ROLE_DATABASE_GRANTS).bind(&role).fetch_all(&pool).await?;
+            grants.retain(|grant| !grant.ends_with(": "));
+            let tables: Vec<String> = sqlx::query_scalar(queries::ROLE_GRANTS).bind(&role).fetch_all(&pool).await?;
+            grants.extend(tables);
+            Ok(grants)
+        })
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             let pools: Vec<PgPool> = self.pools.lock().await.drain().map(|(_, pool)| pool).collect();
@@ -840,6 +906,13 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert!(results[0].outcome.as_ref().unwrap_err().message.contains("cancel"));
         editing_round_trip(session.as_ref()).await;
+        let activity = session.server_activity().await.unwrap();
+        assert!(activity.sessions.columns.contains(&"pid".to_string()));
+        assert!(!activity.sessions.rows.is_empty());
+        let roles = session.list_roles().await.unwrap();
+        assert!(roles.rows.iter().any(|row| row[0].as_deref() == Some("postgres")));
+        let grants = session.role_grants("postgres".into()).await.unwrap();
+        assert!(grants.iter().any(|grant| grant.starts_with("postgres: ")), "{grants:?}");
         session.close().await;
     }
 }

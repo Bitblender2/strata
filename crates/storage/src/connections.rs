@@ -1,12 +1,13 @@
 use anyhow::{Context as _, Result};
-use db_core::{ConnectionConfig, DriverKind, SslMode};
+use db_core::{ConnectionConfig, DriverKind, SshConfig, SslMode, TlsFiles};
 use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 
 use crate::Store;
 
 const SELECT_CONNECTIONS: &str = "SELECT id, name, driver, host, port, username, database_name, ssl_mode, \
-     read_only, is_production FROM connections";
+     read_only, is_production, ssh_host, ssh_port, ssh_user, ssh_key_path, ssl_ca_path, ssl_cert_path, ssl_key_path \
+     FROM connections";
 
 fn from_row(row: &SqliteRow) -> Result<ConnectionConfig> {
     let driver: String = row.try_get("driver")?;
@@ -23,6 +24,22 @@ fn from_row(row: &SqliteRow) -> Result<ConnectionConfig> {
         ssl_mode: SslMode::parse(&row.try_get::<Option<String>, _>("ssl_mode")?.unwrap_or_default()),
         read_only: row.try_get("read_only")?,
         is_production: row.try_get("is_production")?,
+        ssh: row.try_get::<Option<String>, _>("ssh_host")?.filter(|host| !host.is_empty()).map(|host| SshConfig {
+            host,
+            port: row
+                .try_get::<Option<i64>, _>("ssh_port")
+                .ok()
+                .flatten()
+                .and_then(|port| u16::try_from(port).ok())
+                .unwrap_or(22),
+            user: row.try_get::<Option<String>, _>("ssh_user").ok().flatten().unwrap_or_default(),
+            key_path: row.try_get::<Option<String>, _>("ssh_key_path").ok().flatten(),
+        }),
+        tls: TlsFiles {
+            ca_path: row.try_get("ssl_ca_path")?,
+            cert_path: row.try_get("ssl_cert_path")?,
+            key_path: row.try_get("ssl_key_path")?,
+        },
     })
 }
 
@@ -45,12 +62,16 @@ impl Store {
     pub async fn save_connection(&self, config: &ConnectionConfig) -> Result<()> {
         sqlx::query(
             "INSERT INTO connections (id, name, driver, host, port, username, database_name, ssl_mode, \
-                                      read_only, is_production) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                                      read_only, is_production, ssh_host, ssh_port, ssh_user, ssh_key_path, \
+                                      ssl_ca_path, ssl_cert_path, ssl_key_path) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, driver = excluded.driver, \
                 host = excluded.host, port = excluded.port, username = excluded.username, \
                 database_name = excluded.database_name, ssl_mode = excluded.ssl_mode, \
                 read_only = excluded.read_only, is_production = excluded.is_production, \
+                ssh_host = excluded.ssh_host, ssh_port = excluded.ssh_port, ssh_user = excluded.ssh_user, \
+                ssh_key_path = excluded.ssh_key_path, ssl_ca_path = excluded.ssl_ca_path, \
+                ssl_cert_path = excluded.ssl_cert_path, ssl_key_path = excluded.ssl_key_path, \
                 updated_at = CURRENT_TIMESTAMP",
         )
         .bind(&config.id)
@@ -63,6 +84,13 @@ impl Store {
         .bind(config.ssl_mode.as_str())
         .bind(config.read_only)
         .bind(config.is_production)
+        .bind(config.ssh.as_ref().map(|ssh| ssh.host.clone()))
+        .bind(config.ssh.as_ref().map(|ssh| i64::from(ssh.port)))
+        .bind(config.ssh.as_ref().map(|ssh| ssh.user.clone()))
+        .bind(config.ssh.as_ref().and_then(|ssh| ssh.key_path.clone()))
+        .bind(&config.tls.ca_path)
+        .bind(&config.tls.cert_path)
+        .bind(&config.tls.key_path)
         .execute(self.pool())
         .await?;
         Ok(())
@@ -92,6 +120,14 @@ mod tests {
 
         config.port = 3307;
         config.read_only = true;
+        config.ssl_mode = SslMode::VerifyFull;
+        config.ssh = Some(SshConfig {
+            host: "bastion.example.com".into(),
+            port: 2222,
+            user: "deploy".into(),
+            key_path: Some("/Users/me/.ssh/id_ed25519".into()),
+        });
+        config.tls.ca_path = Some("/certs/ca.pem".into());
         store.save_connection(&config).await.unwrap();
         assert_eq!(store.get_connection("abc").await.unwrap(), Some(config));
 

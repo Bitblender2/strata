@@ -33,3 +33,18 @@ pub const ESTIMATED_ROWS: &str = "SELECT CAST(TABLE_ROWS AS SIGNED) FROM informa
 pub const TRIGGERS: &str = "SELECT CAST(TRIGGER_NAME AS CHAR), \
             CAST(CONCAT(ACTION_TIMING, ' ', EVENT_MANIPULATION, ' FOR EACH ROW ', ACTION_STATEMENT) AS CHAR) \
      FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_OBJECT_TABLE = ? ORDER BY TRIGGER_NAME";
+
+pub const ACTIVITY: &str = "SELECT CAST(ID AS CHAR) AS id, CAST(USER AS CHAR) AS user, CAST(HOST AS CHAR) AS host, \
+            CAST(DB AS CHAR) AS db, CAST(COMMAND AS CHAR) AS command, CAST(TIME AS CHAR) AS seconds, \
+            CAST(STATE AS CHAR) AS state, CAST(LEFT(INFO, 500) AS CHAR) AS query \
+     FROM information_schema.PROCESSLIST ORDER BY COMMAND = 'Sleep', TIME DESC";
+
+pub const LOCK_WAITS: &str = "SELECT CAST(waiting_pid AS CHAR) AS waiting_id, CAST(waiting_query AS CHAR) AS waiting_query, \
+            CAST(blocking_pid AS CHAR) AS blocking_id, CAST(blocking_query AS CHAR) AS blocking_query, \
+            CAST(wait_age AS CHAR) AS waiting_for, CAST(locked_table AS CHAR) AS locked_table \
+     FROM sys.innodb_lock_waits";
+
+pub const USERS: &str = "SELECT CAST(User AS CHAR) AS user, CAST(Host AS CHAR) AS host, \
+            CAST(account_locked AS CHAR) AS locked, CAST(password_expired AS CHAR) AS password_expired, \
+            CAST(Super_priv AS CHAR) AS super, CAST(plugin AS CHAR) AS auth_plugin \
+     FROM mysql.user ORDER BY User, Host";

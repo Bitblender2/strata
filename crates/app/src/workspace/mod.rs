@@ -18,6 +18,7 @@ use crate::actions::{
 use crate::command_palette::{Command, CommandPalette, PaletteEvent};
 use crate::history_view::{HistoryEvent, HistoryView};
 use crate::query::{QueryTab, QueryTabEvent, QueryTabOptions};
+use crate::server_view::{ServerSection, ServerView, ServerViewEvent};
 use crate::connection_form::{ConnectionForm, ConnectionFormEvent};
 use crate::explorer::{Explorer, ExplorerEvent, NewQueryRequest, TableTarget};
 use crate::table_view::{TableView, TableViewEvent};
@@ -164,6 +165,7 @@ impl Workspace {
     ) {
         match event {
             ExplorerEvent::NewConnection => self.open_connection_form(None, window, cx),
+            ExplorerEvent::OpenServer { connection_id, roles } => self.open_server(connection_id.clone(), *roles, cx),
             ExplorerEvent::NewQuery(NewQueryRequest { connection_id, database, sql, run }) => {
                 let title = sql.as_ref().map(|_| gpui::SharedString::from("Select"));
                 self.open_query(title, Some(connection_id.clone()), sql.clone().unwrap_or_default(), database.clone(), None, *run, window, cx);
@@ -175,6 +177,33 @@ impl Workspace {
             ExplorerEvent::OpenTable(target) => self.open_table(target.clone(), cx),
             ExplorerEvent::Toast(kind, message) => self.show_toast(*kind, message.clone(), cx),
         }
+    }
+
+    fn open_server(&mut self, connection_id: String, roles: bool, cx: &mut Context<Self>) {
+        let section = if roles { ServerSection::Roles } else { ServerSection::Sessions };
+        let key: gpui::SharedString = format!("server:{connection_id}").into();
+        if let Some(TabKind::Server { view, .. }) = self.tabs.iter().find(|tab| tab.key().as_deref() == Some(key.as_ref())).map(|tab| tab.kind.clone()) {
+            view.update(cx, |view, cx| view.show_section(section, cx));
+            self.focus_tab_with_key(&key, cx);
+            return;
+        }
+        let explorer = self.explorer.read(cx);
+        let Some(session) = explorer.session(&connection_id) else {
+            self.show_toast(ToastKind::Info, "Connect first, then open the server monitor", cx);
+            return;
+        };
+        let name: gpui::SharedString = explorer
+            .connections()
+            .iter()
+            .find(|config| config.id == connection_id)
+            .map(|config| config.display_name())
+            .unwrap_or_default()
+            .into();
+        let view = cx.new(|cx| ServerView::new(session, name, section, cx));
+        self._subscriptions.push(cx.subscribe(&view, |this, _, event: &ServerViewEvent, cx| match event {
+            ServerViewEvent::Toast(kind, message) => this.show_toast(*kind, message.clone(), cx),
+        }));
+        self.open_tab(TabKind::Server { key, view }, cx);
     }
 
     fn open_table(&mut self, target: TableTarget, cx: &mut Context<Self>) {

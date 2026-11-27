@@ -26,6 +26,8 @@ db_core = { path = "crates/db_core" }
 db_runtime = { path = "crates/db_runtime" }
 db_postgres = { path = "crates/db_postgres" }
 db_mysql = { path = "crates/db_mysql" }
+db_sqlite = { path = "crates/db_sqlite" }
+net = { path = "crates/net" }
 secrets = { path = "crates/secrets" }
 anyhow = "1"
 dirs = "6"

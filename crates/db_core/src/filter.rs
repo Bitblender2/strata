@@ -133,10 +133,35 @@ impl SqlDialect for MySqlDialect {
     }
 }
 
+pub struct SqliteDialect;
+
+impl SqlDialect for SqliteDialect {
+    fn quote_identifier(&self, name: &str) -> String {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    }
+
+    fn placeholder(&self, index: usize) -> String {
+        format!("?{index}")
+    }
+
+    fn typed_parameter(&self, placeholder: &str, _data_type: &str) -> String {
+        placeholder.to_string()
+    }
+
+    fn text_expression(&self, quoted_column: &str) -> String {
+        format!("CAST({quoted_column} AS TEXT)")
+    }
+
+    fn like_operator(&self) -> &'static str {
+        "LIKE"
+    }
+}
+
 pub fn dialect(driver: crate::DriverKind) -> &'static dyn SqlDialect {
     match driver {
         crate::DriverKind::Postgres => &PostgresDialect,
         crate::DriverKind::MySql => &MySqlDialect,
+        crate::DriverKind::Sqlite => &SqliteDialect,
     }
 }
 

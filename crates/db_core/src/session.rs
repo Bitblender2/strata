@@ -6,8 +6,8 @@ use anyhow::Result;
 use std::sync::Arc;
 
 use crate::{
-    ColumnInfo, DbObject, DriverKind, ExecuteRequest, ExecutionHandle, Mutation, PageRequest, RowPage, ServerInfo,
-    StatementResult, TableDetails,
+    ColumnInfo, DbObject, DriverKind, ExecuteRequest, ExecutionHandle, Mutation, PageRequest, RowPage, ServerActivity,
+    ServerInfo, StatementResult, TableDetails,
 };
 
 pub trait TransactionSession: Send + Sync {
@@ -63,6 +63,14 @@ pub trait DatabaseSession: Send + Sync {
     fn table_ddl(&self, database: String, schema: String, table: String) -> BoxFuture<'_, Result<String>>;
 
     fn open_transaction(&self, database: Option<String>) -> BoxFuture<'_, Result<Arc<dyn TransactionSession>>>;
+
+    fn server_activity(&self) -> BoxFuture<'_, Result<ServerActivity>>;
+
+    fn terminate(&self, session_id: i64, query_only: bool) -> BoxFuture<'_, Result<()>>;
+
+    fn list_roles(&self) -> BoxFuture<'_, Result<RowPage>>;
+
+    fn role_grants(&self, role: String) -> BoxFuture<'_, Result<Vec<String>>>;
 
     fn close(&self) -> BoxFuture<'_, ()>;
 }

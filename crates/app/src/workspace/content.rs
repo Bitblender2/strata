@@ -15,6 +15,7 @@ impl Workspace {
             Some(TabKind::Gallery) => self.render_gallery(cx).into_any_element(),
             Some(TabKind::Query { view, .. }) => view.into_any_element(),
             Some(TabKind::History { view }) => view.into_any_element(),
+            Some(TabKind::Server { view, .. }) => view.into_any_element(),
             None => placeholder("No open tabs", "Press ⌘T for a query tab or ⌘N for a connection.", cx)
                 .into_any_element(),
         }
