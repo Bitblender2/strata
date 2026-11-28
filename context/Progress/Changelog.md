@@ -5,6 +5,7 @@ tags: [log]
 # Changelog
 
 ## 2026-11-28 (Phase 8: polish)
+- CI passes on macOS (tests), Linux and Windows (builds).
 - Custom shortcuts in `keymap.toml` and a Keyboard Shortcuts tab (⇧⌘/) with search and Reload. See [[Actions & Keymap]].
 - Query tabs are restored on launch.
 - Local crash reports with a notice on next launch; update notice from GitHub Releases (`check_for_updates`).
