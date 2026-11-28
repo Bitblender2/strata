@@ -13,7 +13,7 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Settings…", OpenSettingsFile),
             MenuItem::action("AI Settings…", OpenAiSettings),
             MenuItem::action("Keyboard Shortcuts", OpenShortcuts),
-            MenuItem::action("Reveal Logs in Finder", RevealLogs),
+            MenuItem::action("Show Logs Folder", RevealLogs),
             MenuItem::separator(),
             MenuItem::action("Quit Strata", Quit),
         ]),

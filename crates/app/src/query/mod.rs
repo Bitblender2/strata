@@ -127,6 +127,15 @@ pub struct QueryTab {
 
 impl EventEmitter<QueryTabEvent> for QueryTab {}
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct QueryTabState {
+    pub title: String,
+    pub sql: String,
+    pub connection_id: Option<ConnectionId>,
+    pub database: Option<String>,
+    pub saved_query_id: Option<String>,
+}
+
 pub struct QueryTabOptions {
     pub title: SharedString,
     pub connection_id: Option<ConnectionId>,
@@ -230,6 +239,16 @@ impl QueryTab {
 
     pub fn title(&self) -> SharedString {
         self.title.clone()
+    }
+
+    pub fn session_state(&self, cx: &App) -> QueryTabState {
+        QueryTabState {
+            title: self.title.to_string(),
+            sql: self.editor.read(cx).text().to_string(),
+            connection_id: self.connection_id.clone(),
+            database: self.database.clone(),
+            saved_query_id: self.saved_query_id.clone(),
+        }
     }
 
     pub fn is_production(&self, cx: &App) -> bool {

@@ -87,6 +87,7 @@ impl Workspace {
                         )),
                     ),
             )
+            .children(self.render_onboarding(cx))
     }
 
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -5342,6 +5342,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "grid",
+ "native-tls",
  "net",
  "paths",
  "secrets",
@@ -5359,6 +5360,7 @@ dependencies = [
  "tracing-subscriber",
  "transfer",
  "ui",
+ "ureq",
  "uuid",
 ]
 

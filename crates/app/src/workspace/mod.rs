@@ -1,6 +1,9 @@
 mod content;
 mod gallery;
+mod notices;
+mod onboarding;
 mod overlays;
+mod session;
 mod sidebar;
 mod tabs;
 
@@ -26,6 +29,7 @@ use crate::table_view::{TableView, TableViewEvent};
 use crate::{app_state, appearance, explorer};
 
 use gallery::GalleryState;
+use notices::Notice;
 use overlays::{ModalKind, ToastItem};
 use tabs::{TabContextMenu, TabItem, TabKind};
 
@@ -53,6 +57,9 @@ pub struct Workspace {
     gallery: GalleryState,
     history: Option<Entity<HistoryView>>,
     palette: Option<Entity<CommandPalette>>,
+    notices: Vec<Notice>,
+    ran_query: bool,
+    onboarding_dismissed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,7 +92,7 @@ impl Workspace {
             }),
         ];
 
-        Self {
+        let mut workspace = Self {
             focus_handle,
             sidebar_visible,
             sidebar_width,
@@ -101,8 +108,23 @@ impl Workspace {
             gallery,
             history: None,
             palette: None,
+            notices: Vec::new(),
+            ran_query: app_state::load_value(cx, onboarding::RAN_QUERY_KEY).is_some(),
+            onboarding_dismissed: app_state::load_value(cx, onboarding::DISMISSED_KEY).is_some(),
             _subscriptions: subscriptions,
-        }
+        };
+        workspace.collect_startup_notices(cx);
+        workspace.restore_session(window, cx);
+        workspace._subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.save_session(cx);
+            }
+        }));
+        workspace._subscriptions.push(cx.on_app_quit(|this, cx| {
+            this.save_session(cx);
+            async {}
+        }));
+        workspace
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
@@ -422,6 +444,7 @@ impl Workspace {
             QueryTabEvent::TitleChanged => cx.notify(),
             QueryTabEvent::OpenAiSettings => self.open_ai_settings(&OpenAiSettings, window, cx),
             QueryTabEvent::HistoryRecorded => {
+                self.note_query_ran(cx);
                 if let Some(history) = &self.history {
                     history.update(cx, |history, cx| history.refresh(cx));
                 }
@@ -520,7 +543,7 @@ impl Workspace {
             Command { label: "Next Tab", shortcut: "⌃⇥", action: Box::new(NextTab) },
             Command { label: "Previous Tab", shortcut: "⌃⇧⇥", action: Box::new(PreviousTab) },
             Command { label: "Open Settings File", shortcut: "⌘,", action: Box::new(OpenSettingsFile) },
-            Command { label: "Reveal Logs in Finder", shortcut: "", action: Box::new(RevealLogs) },
+            Command { label: "Show Logs Folder", shortcut: "", action: Box::new(RevealLogs) },
             Command { label: "UI Gallery", shortcut: "⇧⌘G", action: Box::new(OpenGallery) },
             Command { label: "About Strata", shortcut: "", action: Box::new(About) },
             Command { label: "Quit Strata", shortcut: "⌘Q", action: Box::new(Quit) },
@@ -658,6 +681,7 @@ impl Render for Workspace {
             .font_family(ui_font)
             .when(self.resizing_sidebar, |root| root.cursor(gpui::CursorStyle::ResizeLeftRight))
             .child(self.render_title_bar(cx))
+            .children(self.render_notices(cx))
             .child(
                 div()
                     .flex()

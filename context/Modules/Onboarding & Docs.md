@@ -1,6 +1,6 @@
 ---
 type: module
-status: not-started
+status: done
 phase: 8
 layer: Core
 crate: docs
@@ -13,7 +13,8 @@ tags: [module, phase-8, layer/core]
 **Phase:** [[Phase 8 - Polish & Distribution]] · **Layer:** [[Architecture#Core|Core]] · **Crate:** `docs`
 
 ## Scope
-- _To be detailed when the phase starts._
+- Getting started checklist on the welcome screen (`workspace/onboarding.rs`): add a connection, connect, run a query, set up Ciel; each step opens the right screen; hideable.
+- User guide in `docs/USER_GUIDE.md`, linked from the README.
 
 ## Depends on
 - _(none)_

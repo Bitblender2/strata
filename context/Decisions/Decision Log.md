@@ -14,6 +14,7 @@ tags: [hub, adr]
 | 006 | [[ADR-006 Driver interface]] | accepted |
 | 007 | [[ADR-007 Own SQL lexer and editor]] | accepted |
 | 008 | [[ADR-008 System ssh and client tools]] | accepted |
+| 009 | [[ADR-009 CI, releases and update notices]] | accepted |
 
 New ADRs: copy the format below, number them in order, link them here.
 

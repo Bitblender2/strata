@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VENDOR="$ROOT/vendor"
@@ -27,7 +26,7 @@ shallow_fetch() {
   git -C "$dir" remote add origin "$url"
   if [ "$#" -gt 0 ]; then
     git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$rev"
-    git -C "$dir" sparse-checkout set --no-cone "$@"
+    printf '%s\n' "$@" | git -C "$dir" sparse-checkout set --no-cone --stdin
   else
     git -C "$dir" fetch -q --depth 1 origin "$rev"
   fi

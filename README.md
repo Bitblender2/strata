@@ -4,15 +4,17 @@
 
 <h1 align="center">Strata</h1>
 
-A fast, native database manager for PostgreSQL and MySQL, written in Rust with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the GPU-accelerated UI framework behind the Zed editor.
+A fast, native database manager for PostgreSQL, MySQL and SQLite, written in Rust with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), the GPU-accelerated UI framework behind the Zed editor.
 
-> **Status: early development.** Strata works on macOS today. Linux and Windows builds are planned. Expect rough edges and breaking changes.
+> **Status: early development.** Strata is developed on macOS. CI also builds it for Linux and Windows, but those builds are less tested. Expect rough edges and breaking changes.
+
+New to Strata? Read the [user guide](docs/USER_GUIDE.md).
 
 ## Features
 
 **Connections**
-- PostgreSQL and MySQL, with SSL modes, read-only and production flags
-- Passwords stored in the macOS Keychain, never in Strata's files
+- PostgreSQL, MySQL and SQLite, with SSL modes (including CA and client certificates), SSH tunnels, and read-only and production flags
+- Passwords stored in the system keychain, never in Strata's files
 - Explorer tree: connections → databases → schemas → tables, views, functions → columns, loaded on demand
 
 **Browsing data**
@@ -29,14 +31,19 @@ A fast, native database manager for PostgreSQL and MySQL, written in Rust with [
 - Server-side query cancellation, with error lines marked in the editor
 - Confirmation before destructive statements
 - Query history and saved queries
-- Command palette (⇧⌘P)
+- Command palette (⇧⌘P), and custom shortcuts in `keymap.toml` (⇧⌘/ lists all bindings)
+
+**Tools**
+- EXPLAIN / ANALYZE plan trees, a server monitor with query cancellation, users and roles
+- ER diagrams, CSV/JSON import, and backup and restore
+- Restores your query tabs on launch; local-only crash reports; a notice when a new release is out
 
 **Ciel, the AI assistant** (works with any OpenAI-compatible provider: OpenAI, OpenRouter, Groq, Together, Azure OpenAI, Ollama, LM Studio, or a custom URL)
 - Ask Ciel questions in plain language (⌘K in a query tab); Ciel can run read-only queries and shows the results as tables
 - Write SQL, explain queries, fix errors and suggest optimizations; generated SQL is inserted, never run for you
 - Proposed changes run only after you approve them, with a dry-run row count first
 - Per-connection AI access (off, schema only, read data, propose changes); production connections never allow AI changes
-- API keys stay in the macOS Keychain
+- API keys stay in the system keychain
 
 ### Use Strata's database tools from other AI apps (MCP)
 
@@ -59,13 +66,13 @@ A fast, native database manager for PostgreSQL and MySQL, written in Rust with [
 2. ~~Editing rows and structure, transactions, foreign-key navigation~~
 3. ~~SSH tunnels, SQLite, ER diagrams, EXPLAIN, server monitor, import/export, backups~~
 4. ~~AI assist with any OpenAI-compatible provider~~ · ~~Database agent with guardrails and MCP server~~
-5. Packaging for macOS, Linux and Windows, CI and releases
+5. Packaging for macOS, Linux and Windows, CI and releases (in progress)
 
 The full plan, architecture notes and decision records are in [`context/`](context/), an [Obsidian](https://obsidian.md) vault. Start at [`context/Home.md`](context/Home.md).
 
 ## Building from source
 
-Requirements: macOS, [rustup](https://rustup.rs) and Xcode (or the Xcode command-line tools).
+Requirements: [rustup](https://rustup.rs) and git. On macOS, Xcode or the Xcode command-line tools. On Linux, the development packages listed in [`.github/workflows/ci.yml`](.github/workflows/ci.yml). On Windows, Visual Studio Build Tools and Git for Windows (the vendor script runs in Git Bash).
 
 ```sh
 git clone https://github.com/Bitblender2/strata.git
@@ -79,6 +86,10 @@ To get a `Strata.app` with its icon (in `target/bundle/`), run `./scripts/bundle
 - `scripts/fetch_vendor.sh` downloads one pinned commit of GPUI and its dependencies into `vendor/` (about 56 MB). Only the folders GPUI needs are fetched.
 - The Rust toolchain is pinned in `rust-toolchain.toml`; rustup installs it automatically on the first build.
 - Development builds compile GPUI's shaders at startup, so Xcode's separate Metal toolchain is not required.
+
+### Releases
+
+Pushing a tag such as `v0.1.0` runs [`.github/workflows/release.yml`](.github/workflows/release.yml). It builds a universal macOS DMG, a Linux tarball and a Windows zip, and publishes them as a GitHub release. The tag must match the version in `Cargo.toml`. macOS signing and notarization run only when the Apple secrets are set in the repository; without them the app is ad-hoc signed.
 
 ### Tests
 
@@ -102,8 +113,10 @@ STRATA_TEST_MYSQL_HOST=127.0.0.1 cargo test --workspace
 | `editor`, `sql_lang` | SQL editor; tokenizer, statement splitting and formatter |
 | `grid`, `transfer` | Data grid; copy formats |
 | `db_core`, `db_runtime` | Driver interface and shared types; Tokio bridge for GPUI |
-| `db_postgres`, `db_mysql` | Database drivers built on sqlx |
-| `storage`, `settings`, `secrets`, `paths` | App database, settings file, Keychain access and file locations |
+| `db_postgres`, `db_mysql`, `db_sqlite` | Database drivers built on sqlx |
+| `net` | SSH tunnels |
+| `ai` | OpenAI-compatible client and agent tools |
+| `storage`, `settings`, `secrets`, `paths` | App database, settings file, keychain access and file locations |
 
 ## Contributing
 

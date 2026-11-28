@@ -7,6 +7,7 @@ mod brand;
 mod command_palette;
 mod connection_form;
 mod connections;
+mod crashes;
 mod diagram;
 mod explorer;
 mod history_view;
@@ -18,6 +19,7 @@ mod query;
 mod server_view;
 mod shortcuts_view;
 mod table_view;
+mod updates;
 mod workspace;
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size};

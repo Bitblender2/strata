@@ -54,6 +54,7 @@ pub struct Settings {
     pub mono_font_size: f32,
     pub query_row_limit: u32,
     pub confirm_destructive_queries: bool,
+    pub check_for_updates: bool,
     pub ai: AiSettings,
 }
 
@@ -67,6 +68,7 @@ impl Default for Settings {
             mono_font_size: 13.,
             query_row_limit: 500,
             confirm_destructive_queries: true,
+            check_for_updates: true,
             ai: AiSettings::default(),
         }
     }

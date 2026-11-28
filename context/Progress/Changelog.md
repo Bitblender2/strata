@@ -4,6 +4,14 @@ tags: [log]
 ---
 # Changelog
 
+## 2026-11-28 (Phase 8: polish)
+- Custom shortcuts in `keymap.toml` and a Keyboard Shortcuts tab (⇧⌘/) with search and Reload. See [[Actions & Keymap]].
+- Query tabs are restored on launch.
+- Local crash reports with a notice on next launch; update notice from GitHub Releases (`check_for_updates`).
+- Getting started checklist on the welcome screen; user guide in `docs/USER_GUIDE.md`. See [[Onboarding & Docs]].
+- Release workflow (universal DMG, Linux tarball, Windows zip) and a Windows fix for `fetch_vendor.sh`. See [[ADR-009 CI, releases and update notices]].
+- Logs go to the settings folder on Linux and Windows instead of `~/Library/Logs`.
+
 ## 2026-11-28 (logo and app icon)
 - Strata logo (flowing layers) and app icon; `Strata.icns`, PNGs and a transparent mark generated from SVG by `scripts/build_icons.sh`. See [[Brand]].
 - Logo on the welcome screen and in the title bar; `scripts/bundle_macos.sh` builds `Strata.app` with the icon.

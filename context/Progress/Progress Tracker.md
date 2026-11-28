@@ -16,7 +16,7 @@ Tick a box when a deliverable is merged and demoed. Update the module's `status`
 | [[Phase 5 - Power Tools\|5 · Power Tools]] | 7 | 7 |
 | [[Phase 6 - AI Assist\|6 · AI Assist]] | 7 | 7 |
 | [[Phase 7 - Agent\|7 · Agent]] | 6 | 6 |
-| [[Phase 8 - Polish & Distribution\|8 · Polish & Distribution]] | 0 | 5 |
+| [[Phase 8 - Polish & Distribution\|8 · Polish & Distribution]] | 3 | 5 |
 
 ## Phase 0 — Foundation
 Modules: [[App Shell]], [[UI Kit]], [[Theme]], [[Settings]], [[App Storage]], [[Actions & Keymap]], [[Logging & Diagnostics]], [[Async Runtime Bridge]]
@@ -110,11 +110,11 @@ Modules: [[Agent Runtime]], [[Agent Tools]], [[Safety Guard]], [[MCP Integration
 ## Phase 8 — Polish & Distribution
 Modules: [[Updater & Distribution]], [[Onboarding & Docs]], [[Testing & CI]]
 
-- [ ] Themes + font settings, keymap editor
-- [ ] Workspaces / restore open tabs on launch
-- [ ] Code signing + notarization, DMG, auto-update
-- [ ] Windows + Linux builds
-- [ ] Crash reports (opt-in), docs site, onboarding
+- [x] Themes + font settings, keymap editor (`keymap.toml` + Keyboard Shortcuts tab)
+- [x] Workspaces / restore open tabs on launch (query tabs)
+- [ ] Code signing + notarization, DMG, auto-update (release workflow and update notice written; waiting on the first tagged release and Apple secrets)
+- [ ] Windows + Linux builds (CI jobs added; waiting for a green run)
+- [x] Crash reports (local only), user guide, onboarding checklist
 
 ## Context setup
 - [x] Context vault, phases, modules and tracker created (2026-11-27)

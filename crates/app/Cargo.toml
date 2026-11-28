@@ -22,6 +22,7 @@ dirs.workspace = true
 editor.workspace = true
 gpui.workspace = true
 grid.workspace = true
+native-tls.workspace = true
 net.workspace = true
 gpui_platform.workspace = true
 paths.workspace = true
@@ -38,6 +39,7 @@ transfer.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
+ureq.workspace = true
 ui.workspace = true
 uuid.workspace = true
 
