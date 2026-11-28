@@ -21,11 +21,12 @@ shallow_fetch() {
   echo "fetch   $(basename "$dir") @ ${rev:0:8}"
   mkdir -p "$dir"
   git -C "$dir" init -q
+  git -C "$dir" config core.longpaths true
   git -C "$dir" remote remove origin 2>/dev/null || true
   git -C "$dir" remote add origin "$url"
   if [ "$#" -gt 0 ]; then
     git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$rev"
-    git -C "$dir" sparse-checkout set --no-cone "$@"
+    printf '%s\n' "$@" | git -C "$dir" sparse-checkout set --no-cone --stdin
   else
     git -C "$dir" fetch -q --depth 1 origin "$rev"
   fi
@@ -49,7 +50,8 @@ shallow_fetch "$VENDOR/git/wgpu" https://github.com/gfx-rs/wgpu cddb2f5d80dc0009
 
 point_at_local() {
   local manifest="$1" url="$2" path="$3"
-  sed -i '' -E "s#git = \"${url}\", rev = \"[0-9a-f]+\"#path = \"${path}\"#" "$manifest"
+  sed -E "s#git = \"${url}\", rev = \"[0-9a-f]+\"#path = \"${path}\"#" "$manifest" > "$manifest.tmp"
+  mv "$manifest.tmp" "$manifest"
 }
 
 ZED_ROOT="$VENDOR/zed/Cargo.toml"

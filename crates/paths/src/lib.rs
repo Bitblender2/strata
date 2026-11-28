@@ -23,14 +23,23 @@ pub fn logs_dir() -> &'static PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| match home_override() {
         Some(home) => home.join("logs"),
-        None => dirs::home_dir()
+        None if cfg!(target_os = "macos") => dirs::home_dir()
             .map(|home| home.join("Library").join("Logs").join(APP_DIR_NAME))
             .unwrap_or_else(|| config_dir().join("logs")),
+        None => config_dir().join("logs"),
     })
 }
 
 pub fn settings_file() -> PathBuf {
     config_dir().join("settings.toml")
+}
+
+pub fn crashes_dir() -> PathBuf {
+    config_dir().join("crashes")
+}
+
+pub fn keymap_file() -> PathBuf {
+    config_dir().join("keymap.toml")
 }
 
 pub fn database_file() -> PathBuf {

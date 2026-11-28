@@ -4,6 +4,8 @@ tags: [hub, ai]
 ---
 # AI Overview
 
+Strata's assistant is called **Ciel** (named after the evolved analysis skill in *That Time I Got Reincarnated as a Slime*; *ciel* is also French for "sky"). The name is the `ASSISTANT_NAME` constant in `crates/app/src/assistant/mod.rs` and is passed into the system prompt.
+
 AI comes in two steps:
 
 1. **[[Phase 6 - AI Assist]]:** the model helps, the user decides. NL→SQL, explain, fix error, optimize, chat. Generated SQL is inserted into the editor and **never auto-runs**.

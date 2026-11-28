@@ -1,11 +1,12 @@
 mod completion;
+mod plan;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use db_core::{
     ConnectionConfig, ConnectionId, DatabaseSession, DriverKind, ExecuteRequest, ExecutionHandle, StatementOutcome,
-    StatementResult,
+    StatementResult, TransactionSession,
 };
 use editor::{EditorEvent, SqlEditor};
 use gpui::{
@@ -17,17 +18,23 @@ use settings::AppSettings;
 use sql_lang::{Statement, StatementKind};
 use storage::{NewHistoryEntry, SavedQuery};
 use theme::ActiveTheme;
-use ui::{Button, ButtonVariant, Dropdown, DropdownEvent, ToastKind, dropdown};
+use ui::{Button, ButtonVariant, Dropdown, DropdownEvent, ResizeHandle, ToastKind, dropdown};
 
 use crate::app_state;
+use crate::assistant::{AiPanel, AiPanelEvent, AssistContext};
 use crate::explorer::Explorer;
 use completion::{CompletionNeed, CompletionQuery, SchemaCache, TableEntry, column_key};
 
-actions!(query_tab, [SaveQuery, FormatQuery, CancelQuery]);
+actions!(query_tab, [SaveQuery, FormatQuery, CancelQuery, ExplainQuery, ExplainAnalyze, ToggleAssistant]);
 
 const KEY_CONTEXT: &str = "QueryTab";
 const EDITOR_FRACTION: f32 = 0.42;
 const DEFAULT_DATABASE_LABEL: &str = "(default database)";
+const AI_PANEL_WIDTH_KEY: &str = "ai.panel_width";
+const AI_PANEL_DEFAULT_WIDTH: f32 = 400.;
+const AI_PANEL_MIN_WIDTH: f32 = 300.;
+const AI_PANEL_COLLAPSE_WIDTH: f32 = 200.;
+const AI_PANEL_MAX_SHARE: f32 = 0.75;
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
@@ -35,6 +42,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-s", SaveQuery, context),
         KeyBinding::new("cmd-shift-f", FormatQuery, context),
         KeyBinding::new("cmd-.", CancelQuery, context),
+        KeyBinding::new("cmd-e", ExplainQuery, context),
+        KeyBinding::new("cmd-shift-e", ExplainAnalyze, context),
+        KeyBinding::new("cmd-k", ToggleAssistant, context),
     ]);
 }
 
@@ -43,12 +53,14 @@ pub enum QueryTabEvent {
     TitleChanged,
     HistoryRecorded,
     SaveAsRequested,
+    OpenAiSettings,
     ConfirmRun { summary: SharedString, all: bool },
 }
 
 enum ResultBody {
     Grid { grid: Entity<DataGrid>, truncated: bool },
     Message { text: SharedString, color: MessageTone },
+    Plan { root: plan::PlanNode, analyzed: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +100,8 @@ pub struct QueryTab {
     databases: Vec<String>,
     database: Option<String>,
     database_dropdown: Option<Entity<Dropdown>>,
+    ai_database_dropdown: Option<Entity<Dropdown>>,
+    database_offset: usize,
     editor: Entity<SqlEditor>,
     results: Vec<ResultTab>,
     active_result: usize,
@@ -98,10 +112,29 @@ pub struct QueryTab {
     schema_loaded_for: Option<(ConnectionId, Option<String>)>,
     last_completion: Option<(String, Option<String>)>,
     loading_columns: std::collections::HashSet<String>,
+    manual_commit: bool,
+    transaction: Option<Arc<dyn TransactionSession>>,
+    transaction_statements: usize,
+    finishing_transaction: bool,
+    ai_panel: Entity<AiPanel>,
+    ai_open: bool,
+    ai_width: f32,
+    resizing_ai: bool,
+    last_error: Option<(String, String)>,
+    last_plan: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<QueryTabEvent> for QueryTab {}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct QueryTabState {
+    pub title: String,
+    pub sql: String,
+    pub connection_id: Option<ConnectionId>,
+    pub database: Option<String>,
+    pub saved_query_id: Option<String>,
+}
 
 pub struct QueryTabOptions {
     pub title: SharedString,
@@ -116,11 +149,20 @@ impl QueryTab {
     pub fn new(explorer: Entity<Explorer>, options: QueryTabOptions, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| SqlEditor::new(options.sql.clone(), cx));
         let connections: Vec<ConnectionConfig> = explorer.read(cx).connections().to_vec();
+        let explicit_connection = options.connection_id.is_some();
         let connection_id = options
             .connection_id
+            .clone()
             .filter(|id| connections.iter().any(|config| &config.id == id))
             .or_else(|| explorer.read(cx).selected_connection())
             .or_else(|| connections.first().map(|config| config.id.clone()));
+        let sidebar_database = (!explicit_connection && connection_id == explorer.read(cx).selected_connection())
+            .then(|| explorer.read(cx).selected_database())
+            .flatten();
+        let options = QueryTabOptions {
+            database: options.database.or(sidebar_database),
+            ..options
+        };
         let connection_options: Vec<ConnectionId> = connections.iter().map(|config| config.id.clone()).collect();
         let selected = connection_id
             .as_ref()
@@ -133,7 +175,9 @@ impl QueryTab {
         };
         let connection_dropdown = dropdown(cx, labels, selected, 200.);
 
+        let ai_panel = cx.new(AiPanel::new);
         let subscriptions = vec![
+            cx.subscribe_in(&ai_panel, window, Self::handle_ai_event),
             cx.subscribe_in(&editor, window, Self::handle_editor_event),
             cx.subscribe(&connection_dropdown, |this, _, event: &DropdownEvent, cx| {
                 let DropdownEvent::Changed(index) = event;
@@ -155,6 +199,8 @@ impl QueryTab {
             databases: Vec::new(),
             database: None,
             database_dropdown: None,
+            ai_database_dropdown: None,
+            database_offset: 0,
             editor,
             results: Vec::new(),
             active_result: 0,
@@ -165,6 +211,19 @@ impl QueryTab {
             schema_loaded_for: None,
             last_completion: None,
             loading_columns: Default::default(),
+            manual_commit: false,
+            transaction: None,
+            transaction_statements: 0,
+            finishing_transaction: false,
+            ai_panel,
+            ai_open: false,
+            ai_width: app_state::load_value(cx, AI_PANEL_WIDTH_KEY)
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|width| *width >= AI_PANEL_MIN_WIDTH)
+                .unwrap_or(AI_PANEL_DEFAULT_WIDTH),
+            resizing_ai: false,
+            last_error: None,
+            last_plan: None,
             _subscriptions: subscriptions,
         };
         if let Some(id) = connection_id {
@@ -182,6 +241,16 @@ impl QueryTab {
         self.title.clone()
     }
 
+    pub fn session_state(&self, cx: &App) -> QueryTabState {
+        QueryTabState {
+            title: self.title.to_string(),
+            sql: self.editor.read(cx).text().to_string(),
+            connection_id: self.connection_id.clone(),
+            database: self.database.clone(),
+            saved_query_id: self.saved_query_id.clone(),
+        }
+    }
+
     pub fn is_production(&self, cx: &App) -> bool {
         self.config(cx).is_some_and(|config| config.is_production)
     }
@@ -195,10 +264,230 @@ impl QueryTab {
         self.explorer.read(cx).session(self.connection_id.as_ref()?)
     }
 
+    fn handle_ai_event(&mut self, _: &Entity<AiPanel>, event: &AiPanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            AiPanelEvent::Insert(sql) => {
+                let text = format!("{}\n", sql.trim_end());
+                self.editor.update(cx, |editor, cx| editor.insert(&text, cx));
+                Self::focus_handle_of(&self.editor, window, cx);
+            }
+            AiPanelEvent::Replace(sql) => {
+                let text = sql.trim_end().to_string();
+                self.editor.update(cx, |editor, cx| editor.replace_all(text, cx));
+                Self::focus_handle_of(&self.editor, window, cx);
+            }
+            AiPanelEvent::Toast(kind, message) => cx.emit(QueryTabEvent::Toast(*kind, message.clone())),
+            AiPanelEvent::ChangeApplied => {
+                self.schema = SchemaCache::default();
+                self.schema_loaded_for = None;
+                cx.emit(QueryTabEvent::Toast(ToastKind::Success, "The approved change was applied".into()));
+            }
+            AiPanelEvent::OpenSettings => cx.emit(QueryTabEvent::OpenAiSettings),
+            AiPanelEvent::QuickAction(action) => self.run_ai(*action, window, cx),
+        }
+    }
+
+    fn focus_handle_of<V: Focusable>(entity: &Entity<V>, window: &mut Window, cx: &mut App) {
+        let focus = entity.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    fn focus_ai_input(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.ai_panel.read(cx).input_focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    fn assist_context(&self, cx: &App) -> Option<AssistContext> {
+        let session = self.session(cx)?;
+        let database = self.database.clone().or_else(|| self.config(cx).and_then(|config| config.database));
+        let config = self.config(cx);
+        Some(AssistContext {
+            dialect: crate::assistant::dialect_label(session.driver()),
+            session,
+            database,
+            access: config.as_ref().map_or(db_core::AiAccess::ReadData, db_core::ConnectionConfig::effective_ai_access),
+            production: config.is_some_and(|config| config.is_production),
+        })
+    }
+
+    fn current_statement(&self, cx: &App) -> String {
+        self.statements_to_run(false, cx).into_iter().next().map(|(_, sql)| sql).unwrap_or_default()
+    }
+
+    fn run_ai(&mut self, action: crate::assistant::panel_action::QuickAction, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::assistant::panel_action::QuickAction;
+        self.ai_open = true;
+        if self.assist_context(cx).is_none() {
+            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Connect to a database first so Ciel can see its schema".into()));
+            cx.notify();
+            return;
+        }
+        let statement = self.current_statement(cx);
+        let editor_text = self.editor.read(cx).text().to_string();
+        let task = match action {
+            QuickAction::Ask | QuickAction::WriteSql => {
+                let Some(question) = self.ai_panel.update(cx, |panel, cx| panel.take_question(cx)) else {
+                    self.focus_ai_input(window, cx);
+                    cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Type what you need in Ciel's box first".into()));
+                    cx.notify();
+                    return;
+                };
+                if let Some(named) = self.database_named_in(&question).filter(|named| Some(named) != self.database.as_ref()) {
+                    self.choose_database(&named, cx);
+                }
+                if action == QuickAction::Ask { ai::AssistTask::Chat(question) } else { ai::AssistTask::GenerateSql(question) }
+            }
+            QuickAction::Explain if statement.trim().is_empty() => {
+                cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Put the cursor in a statement to explain".into()));
+                return;
+            }
+            QuickAction::Explain => ai::AssistTask::Explain(statement.clone()),
+            QuickAction::Fix => match self.last_error.clone() {
+                Some((sql, error)) => ai::AssistTask::Fix { sql, error },
+                None => {
+                    cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Run a query first: Fix uses the last error".into()));
+                    return;
+                }
+            },
+            QuickAction::Optimize if statement.trim().is_empty() => {
+                cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Put the cursor in a statement to optimize".into()));
+                return;
+            }
+            QuickAction::Optimize => ai::AssistTask::Optimize {
+                sql: statement.clone(),
+                plan: self.last_plan.clone(),
+            },
+        };
+        let Some(context) = self.assist_context(cx) else { return };
+        if context.access == db_core::AiAccess::Off {
+            self.ai_panel.update(cx, |panel, cx| {
+                panel.show_notice("Ciel is turned off for this connection. Change it in Edit Connection → AI access.".into(), cx)
+            });
+            cx.notify();
+            return;
+        }
+        if context.database.is_none() && context.session.driver() == DriverKind::MySql {
+            self.ai_panel.update(cx, |panel, cx| {
+                panel.show_notice(
+                    "Choose which database to ask about in “Asking about” above, or name it in your question (for example “in nyasa_hms_dev”).".into(),
+                    cx,
+                )
+            });
+            cx.notify();
+            return;
+        }
+        self.ai_panel.update(cx, |panel, cx| panel.ask(task, context, editor_text, cx));
+        cx.notify();
+    }
+
+    fn start_ai_resize(&mut self, event: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
+        if event.click_count >= 2 {
+            self.ai_width = AI_PANEL_DEFAULT_WIDTH;
+            self.resizing_ai = false;
+            app_state::save_value(cx, AI_PANEL_WIDTH_KEY, format!("{AI_PANEL_DEFAULT_WIDTH:.0}"));
+        } else {
+            self.resizing_ai = true;
+        }
+        cx.notify();
+    }
+
+    fn resize_ai(&mut self, event: &gpui::MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.resizing_ai {
+            return;
+        }
+        if !event.dragging() {
+            self.finish_ai_resize(cx);
+            return;
+        }
+        let viewport = f32::from(window.viewport_size().width);
+        let width = viewport - f32::from(event.position.x);
+        self.ai_width = width.clamp(AI_PANEL_COLLAPSE_WIDTH - 40., viewport * AI_PANEL_MAX_SHARE);
+        cx.notify();
+    }
+
+    fn finish_ai_resize(&mut self, cx: &mut Context<Self>) {
+        self.resizing_ai = false;
+        if self.ai_width < AI_PANEL_COLLAPSE_WIDTH {
+            self.ai_open = false;
+            self.ai_width = AI_PANEL_MIN_WIDTH.max(self.ai_width);
+        } else {
+            self.ai_width = self.ai_width.max(AI_PANEL_MIN_WIDTH);
+            app_state::save_value(cx, AI_PANEL_WIDTH_KEY, format!("{:.0}", self.ai_width));
+        }
+        cx.notify();
+    }
+
+    fn toggle_assistant(&mut self, _: &ToggleAssistant, window: &mut Window, cx: &mut Context<Self>) {
+        let input_focused = self.ai_panel.read(cx).input_focused(window, cx);
+        if self.ai_open && input_focused {
+            self.ai_open = false;
+            Self::focus_handle_of(&self.editor, window, cx);
+        } else {
+            self.ai_open = true;
+            self.focus_ai_input(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn abandon_transaction(&mut self, cx: &mut Context<Self>) {
+        if self.transaction.take().is_some() {
+            self.transaction_statements = 0;
+            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Open transaction rolled back".into()));
+        }
+    }
+
+    fn finish_transaction(&mut self, commit: bool, cx: &mut Context<Self>) {
+        let Some(transaction) = self.transaction.clone() else { return };
+        if self.finishing_transaction || self.running.is_some() {
+            return;
+        }
+        self.finishing_transaction = true;
+        let task = db_runtime::spawn(cx, async move {
+            if commit { transaction.commit().await } else { transaction.rollback().await }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.finishing_transaction = false;
+                match result {
+                    Ok(()) => {
+                        this.transaction = None;
+                        let statements = std::mem::take(&mut this.transaction_statements);
+                        let verb = if commit { "Committed" } else { "Rolled back" };
+                        cx.emit(QueryTabEvent::Toast(
+                            if commit { ToastKind::Success } else { ToastKind::Info },
+                            format!("{verb} {statements} statement{}", if statements == 1 { "" } else { "s" }).into(),
+                        ));
+                    }
+                    Err(error) => {
+                        this.transaction = None;
+                        this.transaction_statements = 0;
+                        cx.emit(QueryTabEvent::Toast(ToastKind::Error, format!("Transaction ended with an error: {error:#}").into()));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn toggle_manual_commit(&mut self, cx: &mut Context<Self>) {
+        if self.transaction.is_some() {
+            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Commit or roll back the open transaction first".into()));
+            return;
+        }
+        self.manual_commit = !self.manual_commit;
+        cx.notify();
+    }
+
     fn select_connection(&mut self, id: ConnectionId, database: Option<String>, cx: &mut Context<Self>) {
+        self.abandon_transaction(cx);
         self.connection_id = Some(id.clone());
         self.databases.clear();
         self.database_dropdown = None;
+        self.ai_database_dropdown = None;
         self.database = database.or_else(|| self.config(cx).and_then(|config| config.database));
         self.schema = SchemaCache::default();
         self.schema_loaded_for = None;
@@ -275,17 +564,44 @@ impl QueryTab {
             .as_ref()
             .and_then(|database| databases.iter().position(|candidate| candidate == database))
             .map_or(0, |index| index + offset);
-        let picker = dropdown(cx, options, selected, 180.);
-        self._subscriptions.push(cx.subscribe(&picker, move |this, _, event: &DropdownEvent, cx| {
-            let DropdownEvent::Changed(index) = event;
-            this.database = index.checked_sub(offset).and_then(|index| this.databases.get(index).cloned());
-            this.schema = SchemaCache::default();
-            this.schema_loaded_for = None;
-            cx.notify();
-        }));
+        let picker = dropdown(cx, options.clone(), selected, 180.);
+        let ai_picker = dropdown(cx, options, selected, 220.);
+        for entity in [&picker, &ai_picker] {
+            self._subscriptions.push(cx.subscribe(entity, move |this, _, event: &DropdownEvent, cx| {
+                let DropdownEvent::Changed(index) = event;
+                this.choose_database_index(*index, cx);
+            }));
+        }
         self.databases = databases;
+        self.database_offset = offset;
         self.database_dropdown = Some(picker);
+        self.ai_database_dropdown = Some(ai_picker);
         cx.notify();
+    }
+
+    fn choose_database_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let chosen = index.checked_sub(self.database_offset).and_then(|index| self.databases.get(index).cloned());
+        if chosen == self.database {
+            return;
+        }
+        self.abandon_transaction(cx);
+        self.database = chosen;
+        self.schema = SchemaCache::default();
+        self.schema_loaded_for = None;
+        for picker in [&self.database_dropdown, &self.ai_database_dropdown].into_iter().flatten() {
+            picker.update(cx, |picker, cx| picker.set_selected(index, cx));
+        }
+        cx.notify();
+    }
+
+    fn choose_database(&mut self, name: &str, cx: &mut Context<Self>) {
+        if let Some(position) = self.databases.iter().position(|candidate| candidate == name) {
+            self.choose_database_index(position + self.database_offset, cx);
+        }
+    }
+
+    fn database_named_in(&self, question: &str) -> Option<String> {
+        database_named_in(&self.databases, question)
     }
 
     fn handle_editor_event(&mut self, _: &Entity<SqlEditor>, event: &EditorEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -481,7 +797,20 @@ impl QueryTab {
         };
         let starts: Vec<usize> = statements.iter().map(|(statement, _)| statement.range.start).collect();
         let worker_handle = handle.clone();
-        let (task, abort) = db_runtime::spawn_abortable(cx, async move { session.execute(request, worker_handle).await });
+        let manual = self.manual_commit;
+        let existing = self.transaction.clone();
+        let (task, abort) = db_runtime::spawn_abortable(cx, async move {
+            if manual {
+                let transaction = match existing {
+                    Some(transaction) => transaction,
+                    None => session.open_transaction(request.database.clone()).await?,
+                };
+                let results = transaction.execute(request.statements, request.row_limit, worker_handle).await?;
+                Ok((results, Some(transaction)))
+            } else {
+                Ok((session.execute(request, worker_handle).await?, None))
+            }
+        });
         self.run_generation += 1;
         let generation = self.run_generation;
         self.running = Some(Running {
@@ -499,8 +828,124 @@ impl QueryTab {
                 }
                 this.running = None;
                 match result {
-                    Ok(results) => this.show_results(results, &starts, Some(connection_id), cx),
+                    Ok((results, transaction)) => {
+                        if transaction.is_some() {
+                            this.transaction_statements += results.len();
+                            this.transaction = transaction;
+                        }
+                        this.show_results(results, &starts, Some(connection_id), cx);
+                    }
                     Err(error) => this.show_failure(format!("{error:#}"), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn explain(&mut self, analyze: bool, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(session) = self.session(cx) else {
+            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Connect first, then explain".into()));
+            return;
+        };
+        let Some((statement, sql)) = self.statements_to_run(false, cx).into_iter().next() else {
+            cx.emit(QueryTabEvent::Toast(ToastKind::Info, "Put the cursor in a statement to explain".into()));
+            return;
+        };
+        if analyze && statement.kind != StatementKind::Read {
+            cx.emit(QueryTabEvent::Toast(
+                ToastKind::Info,
+                "Explain Analyze runs the statement, so it's only offered for read queries. Use Explain instead.".into(),
+            ));
+            return;
+        }
+        let driver = session.driver();
+        let explain_sql = match (driver, analyze) {
+            (DriverKind::Postgres, false) => format!("EXPLAIN (FORMAT JSON) {sql}"),
+            (DriverKind::Postgres, true) => format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}"),
+            (DriverKind::MySql, false) => format!("EXPLAIN FORMAT=JSON {sql}"),
+            (DriverKind::MySql, true) => format!("EXPLAIN ANALYZE {sql}"),
+            (DriverKind::Sqlite, _) => format!("EXPLAIN QUERY PLAN {sql}"),
+        };
+        let request = ExecuteRequest {
+            database: self.database.clone(),
+            statements: vec![explain_sql],
+            row_limit: 10_000,
+        };
+        let handle = ExecutionHandle::default();
+        let worker = handle.clone();
+        let (task, abort) = db_runtime::spawn_abortable(cx, async move { session.execute(request, worker).await });
+        self.run_generation += 1;
+        let generation = self.run_generation;
+        self.running = Some(Running {
+            handle,
+            abort,
+            started: Instant::now(),
+            database: self.database.clone(),
+        });
+        let start = statement.range.start;
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.run_generation != generation {
+                    return;
+                }
+                this.running = None;
+                let outcome = match result {
+                    Ok(mut results) if !results.is_empty() => results.remove(0).outcome,
+                    Ok(_) => Err(db_core::QueryError::new("The server returned no plan")),
+                    Err(error) => Err(db_core::QueryError::new(format!("{error:#}"))),
+                };
+                match outcome {
+                    Ok(StatementOutcome::Rows { rows, .. }) => {
+                        let text = rows.iter().filter_map(|row| row.first().cloned().flatten()).collect::<Vec<_>>().join("\n");
+                        let parsed = match driver {
+                            DriverKind::Postgres => plan::parse_postgres(&text),
+                            DriverKind::MySql if text.trim_start().starts_with('{') => plan::parse_mysql(&text),
+                            DriverKind::MySql => Some(plan::parse_text(&text)),
+                            DriverKind::Sqlite => plan::parse_sqlite(&rows),
+                        };
+                        let title = if analyze { "Plan (analyzed)" } else { "Plan" };
+                        this.last_plan = parsed.as_ref().map(|root| {
+                            root.flatten()
+                                .iter()
+                                .map(|(depth, node)| {
+                                    let details = node.details.iter().map(|(key, value)| format!("{key}: {value}")).collect::<Vec<_>>().join("; ");
+                                    format!("{}{} cost={:?} rows={:?} {details}", "  ".repeat(*depth), node.label, node.cost, node.rows)
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        });
+                        this.results = vec![match parsed {
+                            Some(root) => ResultTab {
+                                title: title.into(),
+                                sql: sql.clone().into(),
+                                body: ResultBody::Plan { root, analyzed: analyze },
+                            },
+                            None => ResultTab {
+                                title: title.into(),
+                                sql: sql.clone().into(),
+                                body: ResultBody::Message {
+                                    text: text.into(),
+                                    color: MessageTone::Neutral,
+                                },
+                            },
+                        }];
+                        this.active_result = 0;
+                    }
+                    Ok(StatementOutcome::Affected { .. }) => this.show_failure("The server returned no plan".into(), cx),
+                    Err(error) => {
+                        if let Some(line) = error.line {
+                            let first_line = this.editor.read(cx).line_for_offset(start);
+                            this.editor.update(cx, |editor, cx| editor.set_error_line(Some(first_line + line.saturating_sub(1)), cx));
+                        }
+                        this.show_failure(error.message, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -589,6 +1034,7 @@ impl QueryTab {
                     });
                 }
                 Err(error) => {
+                    self.last_error = Some((result.sql.clone(), error.message.clone()));
                     history.push((result.sql.clone(), duration_ms, None, Some(error.message.clone())));
                     let editor_line = starts.get(result.index).map(|start| {
                         let first_line = self.editor.read(cx).line_for_offset(*start);
@@ -722,12 +1168,60 @@ impl QueryTab {
                     .gap_2()
                     .child(self.connection_dropdown.clone())
                     .children(self.database_dropdown.clone())
+                    .child(
+                        Button::new("query-commit-mode", if self.manual_commit { "Manual commit" } else { "Auto-commit" })
+                            .variant(if self.manual_commit { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_manual_commit(cx))),
+                    )
+                    .when(self.transaction.is_some(), |bar| {
+                        bar.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(colors.warning)
+                                .child("● Transaction open")
+                                .child(format!("({} statement{})", self.transaction_statements, if self.transaction_statements == 1 { "" } else { "s" })),
+                        )
+                        .child(
+                            Button::new("query-rollback", "Rollback")
+                                .disabled(running || self.finishing_transaction)
+                                .on_click(cx.listener(|this, _, _, cx| this.finish_transaction(false, cx))),
+                        )
+                        .child(
+                            Button::new("query-commit", "Commit")
+                                .variant(ButtonVariant::Primary)
+                                .disabled(running || self.finishing_transaction)
+                                .on_click(cx.listener(|this, _, _, cx| this.finish_transaction(true, cx))),
+                        )
+                    })
                     .child(div().text_xs().text_color(status_color).child(status)),
             )
             .child(
                 div()
                     .flex()
                     .gap_2()
+                    .child(
+                        Button::new("query-ai", "✦ Ciel")
+                            .variant(if self.ai_open { ButtonVariant::Primary } else { ButtonVariant::Ghost })
+                            .shortcut("⌘K")
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_assistant(&ToggleAssistant, window, cx))),
+                    )
+                    .child(
+                        Button::new("query-explain", "Explain")
+                            .variant(ButtonVariant::Ghost)
+                            .shortcut("⌘E")
+                            .disabled(running)
+                            .on_click(cx.listener(|this, _, _, cx| this.explain(false, cx))),
+                    )
+                    .child(
+                        Button::new("query-explain-analyze", "Analyze")
+                            .variant(ButtonVariant::Ghost)
+                            .shortcut("⇧⌘E")
+                            .disabled(running)
+                            .on_click(cx.listener(|this, _, _, cx| this.explain(true, cx))),
+                    )
                     .child(
                         Button::new("query-format", "Format")
                             .variant(ButtonVariant::Ghost)
@@ -763,6 +1257,25 @@ impl QueryTab {
             )
     }
 
+    fn export_result(&mut self, cx: &mut Context<Self>) {
+        let Some(ResultTab { body: ResultBody::Grid { grid, .. }, .. }) = self.results.get(self.active_result) else { return };
+        let grid = grid.clone();
+        let directory = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
+        let receiver = cx.prompt_for_new_path(&directory, Some("results.csv"));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = receiver.await else { return };
+            let format = transfer::format_for_path(&path);
+            let text = grid.update(cx, |grid, _| grid.export_all(format));
+            let result = std::fs::write(&path, text);
+            this.update(cx, |_, cx| match result {
+                Ok(()) => cx.emit(QueryTabEvent::Toast(ToastKind::Success, format!("Saved {}", path.display()).into())),
+                Err(error) => cx.emit(QueryTabEvent::Toast(ToastKind::Error, format!("Could not save: {error}").into())),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
         if self.results.is_empty() {
@@ -780,8 +1293,10 @@ impl QueryTab {
                 .into_any_element();
         }
         let active = self.active_result.min(self.results.len() - 1);
+        let exportable = matches!(self.results.get(active), Some(ResultTab { body: ResultBody::Grid { .. }, .. }));
         let tab_strip = div()
             .flex()
+            .items_center()
             .gap_1()
             .px_2()
             .border_b_1()
@@ -803,7 +1318,15 @@ impl QueryTab {
                         this.active_result = index;
                         cx.notify();
                     }))
-            }));
+            }))
+            .child(div().flex_1())
+            .when(exportable, |strip| {
+                strip.child(
+                    Button::new("result-export", "Export…")
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| this.export_result(cx))),
+                )
+            });
         let current = &self.results[active];
         let body = match &current.body {
             ResultBody::Grid { grid, truncated } => div()
@@ -818,6 +1341,17 @@ impl QueryTab {
                         cx.settings().query_row_limit
                     )))
                 })
+                .into_any_element(),
+            ResultBody::Plan { root, analyzed } => div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(div().flex().px_3().pt_2().child(
+                    Button::new("plan-ask-ai", "Ask Ciel to optimize").on_click(cx.listener(|this, _, window, cx| {
+                        this.run_ai(crate::assistant::panel_action::QuickAction::Optimize, window, cx)
+                    })),
+                ))
+                .child(div().flex_1().min_h_0().child(render_plan(root, *analyzed, cx)))
                 .into_any_element(),
             ResultBody::Message { text, color } => {
                 let tone: Hsla = match color {
@@ -834,6 +1368,11 @@ impl QueryTab {
                     .flex_col()
                     .gap_2()
                     .child(div().text_sm().text_color(tone).child(text.clone()))
+                    .when(matches!(color, MessageTone::Error) && self.last_error.is_some(), |message| {
+                        message.child(div().child(Button::new("error-fix-ai", "Fix with Ciel").variant(ButtonVariant::Primary).on_click(cx.listener(
+                            |this, _, window, cx| this.run_ai(crate::assistant::panel_action::QuickAction::Fix, window, cx),
+                        ))))
+                    })
                     .when(!current.sql.is_empty(), |message| {
                         message.child(
                             div()
@@ -861,6 +1400,92 @@ impl QueryTab {
     }
 }
 
+fn database_named_in(databases: &[String], question: &str) -> Option<String> {
+    let words: Vec<String> = question
+        .split(|character: char| !character.is_alphanumeric() && character != '_' && character != '-')
+        .map(str::to_lowercase)
+        .collect();
+    let mut candidates: Vec<&String> = databases.iter().filter(|name| words.contains(&name.to_lowercase())).collect();
+    candidates.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    candidates.first().map(|name| name.to_string())
+}
+
+fn render_plan(root: &plan::PlanNode, analyzed: bool, cx: &App) -> gpui::AnyElement {
+    let colors = cx.theme().colors;
+    let mono = cx.theme().mono_font.clone();
+    let max_cost = root.max_cost().max(f64::EPSILON);
+    let rows = root.flatten().into_iter().enumerate().map(|(index, (depth, node))| {
+        let share = node.cost.map(|cost| (cost / max_cost).clamp(0., 1.) as f32);
+        let mut numbers = Vec::new();
+        if let Some(cost) = node.cost {
+            numbers.push(format!("cost {cost:.1}"));
+        }
+        if let Some(rows) = node.rows {
+            numbers.push(format!("est. {rows:.0} rows"));
+        }
+        if let Some(actual) = node.actual_rows {
+            numbers.push(format!("actual {actual:.0} rows"));
+        }
+        if let Some(ms) = node.actual_ms {
+            numbers.push(format!("{ms:.2} ms"));
+        }
+        let misestimated = matches!((node.rows, node.actual_rows), (Some(estimate), Some(actual)) if estimate > 0. && (actual / estimate > 10. || estimate / actual.max(1.) > 10.));
+        div()
+            .id(("plan-node", index))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pl(px(12. + depth as f32 * 22.))
+            .pr_3()
+            .py_1()
+            .border_b_1()
+            .border_color(colors.border_subtle)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(colors.text).child(format!("{}{}", if depth > 0 { "↳ " } else { "" }, node.label)))
+                    .child(div().text_xs().text_color(if misestimated { colors.warning } else { colors.text_faint }).child(numbers.join(" · ")))
+                    .children(share.map(|share| {
+                        div()
+                            .w(px(120.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(colors.elevated)
+                            .child(div().h_full().rounded_full().w(px(120. * share)).bg(if share > 0.6 { colors.danger } else if share > 0.25 { colors.warning } else { colors.accent }))
+                    })),
+            )
+            .when(!node.details.is_empty(), |row| {
+                row.child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_xs()
+                        .text_color(colors.text_muted)
+                        .child(node.details.iter().map(|(key, value)| format!("{key}: {value}")).collect::<Vec<_>>().join("   ")),
+                )
+            })
+    });
+    div()
+        .id("plan-view")
+        .size_full()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .px_3()
+                .py_2()
+                .text_xs()
+                .text_color(colors.text_faint)
+                .child(if analyzed {
+                    "Executed and measured. Amber row counts mean the planner's estimate was off by 10× or more."
+                } else {
+                    "Estimated plan; the query was not run. Bars show each step's share of the total cost."
+                }),
+        )
+        .children(rows)
+        .into_any_element()
+}
+
 fn format_elapsed(elapsed: Duration) -> String {
     let millis = elapsed.as_secs_f64() * 1000.;
     if millis < 1000. { format!("{millis:.0} ms") } else { format!("{:.2} s", millis / 1000.) }
@@ -886,19 +1511,78 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::format))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(|this, _: &CancelQuery, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &ExplainQuery, _, cx| this.explain(false, cx)))
+            .on_action(cx.listener(|this, _: &ExplainAnalyze, _, cx| this.explain(true, cx)))
+            .on_action(cx.listener(Self::toggle_assistant))
+            .on_mouse_move(cx.listener(Self::resize_ai))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.resizing_ai {
+                        this.finish_ai_resize(cx);
+                    }
+                }),
+            )
+            .when(self.resizing_ai, |root| root.cursor(gpui::CursorStyle::ResizeLeftRight))
             .flex()
             .flex_col()
             .size_full()
             .child(self.render_toolbar(cx))
             .child(
                 div()
-                    .h(px(editor_height))
-                    .flex_none()
-                    .border_b_1()
-                    .border_color(colors.border)
-                    .child(self.editor.clone()),
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .h(px(editor_height))
+                                    .flex_none()
+                                    .border_b_1()
+                                    .border_color(colors.border)
+                                    .child(self.editor.clone()),
+                            )
+                            .child(div().flex_1().min_h_0().child(self.render_results(cx))),
+                    )
+                    .when(self.ai_open, |row| {
+                        row.child(
+                            ResizeHandle::new("ai-panel-resize")
+                                .active(self.resizing_ai)
+                                .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| this.start_ai_resize(event, cx))),
+                        )
+                        .child(
+                            div()
+                                .w(px(self.ai_width))
+                                .flex_none()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .px_3()
+                                        .py_2()
+                                        .bg(colors.panel)
+                                        .border_l_1()
+                                        .border_b_1()
+                                        .border_color(colors.border)
+                                        .child(div().text_xs().text_color(colors.text_muted).child("Asking about"))
+                                        .children(self.ai_database_dropdown.clone())
+                                        .when(self.ai_database_dropdown.is_none(), |header| {
+                                            header.child(div().text_xs().text_color(colors.text_faint).child("connecting…"))
+                                        }),
+                                )
+                                .child(div().flex_1().min_h_0().child(self.ai_panel.clone())),
+                        )
+                    }),
             )
-            .child(div().flex_1().min_h_0().child(self.render_results(cx)))
             .child(
                 div()
                     .px_3()
@@ -926,6 +1610,15 @@ mod tests {
                 (statement, sql)
             })
             .collect()
+    }
+
+    #[test]
+    fn finds_a_database_named_in_a_question() {
+        let databases: Vec<String> = ["nyasa_hms_dev", "nyasa_msms_dev", "evently", "mysql"].iter().map(|name| name.to_string()).collect();
+        assert_eq!(database_named_in(&databases, "How many patients are in nyasa_hms_dev?").as_deref(), Some("nyasa_hms_dev"));
+        assert_eq!(database_named_in(&databases, "list events in EVENTLY please").as_deref(), Some("evently"));
+        assert_eq!(database_named_in(&databases, "how many users are there"), None);
+        assert_eq!(database_named_in(&databases, "the nyasa project"), None);
     }
 
     #[test]

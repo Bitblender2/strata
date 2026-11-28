@@ -62,8 +62,36 @@ pub struct IndexInfo {
 pub struct ForeignKeyInfo {
     pub name: String,
     pub columns: String,
+    pub referenced_schema: Option<String>,
     pub referenced_table: String,
     pub referenced_columns: String,
+}
+
+impl ForeignKeyInfo {
+    pub fn column_list(&self) -> Vec<String> {
+        split_list(&self.columns)
+    }
+
+    pub fn referenced_column_list(&self) -> Vec<String> {
+        split_list(&self.referenced_columns)
+    }
+
+    pub fn referenced_display(&self) -> String {
+        match &self.referenced_schema {
+            Some(schema) => format!("{schema}.{}", self.referenced_table),
+            None => self.referenced_table.clone(),
+        }
+    }
+}
+
+fn split_list(text: &str) -> Vec<String> {
+    text.split(", ").map(str::to_string).filter(|part| !part.is_empty()).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TriggerInfo {
+    pub name: String,
+    pub definition: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +99,7 @@ pub struct TableDetails {
     pub columns: Vec<ColumnInfo>,
     pub indexes: Vec<IndexInfo>,
     pub foreign_keys: Vec<ForeignKeyInfo>,
+    pub triggers: Vec<TriggerInfo>,
     pub estimated_rows: Option<i64>,
 }
 
@@ -154,4 +183,10 @@ mod tests {
         };
         assert_eq!(order_columns(&columns, Some(&unknown)), vec![("id".into(), SortDirection::Ascending)]);
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerActivity {
+    pub sessions: RowPage,
+    pub locks: Option<RowPage>,
 }

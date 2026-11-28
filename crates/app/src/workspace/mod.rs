@@ -1,6 +1,9 @@
 mod content;
 mod gallery;
+mod notices;
+mod onboarding;
 mod overlays;
+mod session;
 mod sidebar;
 mod tabs;
 
@@ -12,18 +15,21 @@ use theme::ActiveTheme;
 use ui::{TextInputEvent, ToastKind};
 
 use crate::actions::{
-    About, CloseTab, Dismiss, NewConnection, NewQueryTab, NextTab, OpenCommandPalette, OpenGallery, OpenHistory,
+    About, CloseTab, Dismiss, OpenAiSettings, NewConnection, NewQueryTab, NextTab, OpenCommandPalette, OpenGallery, OpenHistory, OpenShortcuts,
     OpenSettingsFile, PreviousTab, Quit, RevealLogs, ToggleSidebar, ToggleTheme,
 };
 use crate::command_palette::{Command, CommandPalette, PaletteEvent};
 use crate::history_view::{HistoryEvent, HistoryView};
 use crate::query::{QueryTab, QueryTabEvent, QueryTabOptions};
+use crate::diagram::{DiagramEvent, DiagramView};
+use crate::server_view::{ServerSection, ServerView, ServerViewEvent};
 use crate::connection_form::{ConnectionForm, ConnectionFormEvent};
 use crate::explorer::{Explorer, ExplorerEvent, NewQueryRequest, TableTarget};
 use crate::table_view::{TableView, TableViewEvent};
 use crate::{app_state, appearance, explorer};
 
 use gallery::GalleryState;
+use notices::Notice;
 use overlays::{ModalKind, ToastItem};
 use tabs::{TabContextMenu, TabItem, TabKind};
 
@@ -51,6 +57,9 @@ pub struct Workspace {
     gallery: GalleryState,
     history: Option<Entity<HistoryView>>,
     palette: Option<Entity<CommandPalette>>,
+    notices: Vec<Notice>,
+    ran_query: bool,
+    onboarding_dismissed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -83,7 +92,7 @@ impl Workspace {
             }),
         ];
 
-        Self {
+        let mut workspace = Self {
             focus_handle,
             sidebar_visible,
             sidebar_width,
@@ -99,8 +108,23 @@ impl Workspace {
             gallery,
             history: None,
             palette: None,
+            notices: Vec::new(),
+            ran_query: app_state::load_value(cx, onboarding::RAN_QUERY_KEY).is_some(),
+            onboarding_dismissed: app_state::load_value(cx, onboarding::DISMISSED_KEY).is_some(),
             _subscriptions: subscriptions,
-        }
+        };
+        workspace.collect_startup_notices(cx);
+        workspace.restore_session(window, cx);
+        workspace._subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.save_session(cx);
+            }
+        }));
+        workspace._subscriptions.push(cx.on_app_quit(|this, cx| {
+            this.save_session(cx);
+            async {}
+        }));
+        workspace
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
@@ -164,6 +188,11 @@ impl Workspace {
     ) {
         match event {
             ExplorerEvent::NewConnection => self.open_connection_form(None, window, cx),
+            ExplorerEvent::OpenServer { connection_id, roles } => self.open_server(connection_id.clone(), *roles, cx),
+            ExplorerEvent::Backup { connection_id, database, restore } => self.choose_backup_file(connection_id.clone(), database.clone(), *restore, cx),
+            ExplorerEvent::OpenDiagram { connection_id, database, schema } => {
+                self.open_diagram(connection_id.clone(), database.clone(), schema.clone(), cx)
+            }
             ExplorerEvent::NewQuery(NewQueryRequest { connection_id, database, sql, run }) => {
                 let title = sql.as_ref().map(|_| gpui::SharedString::from("Select"));
                 self.open_query(title, Some(connection_id.clone()), sql.clone().unwrap_or_default(), database.clone(), None, *run, window, cx);
@@ -177,15 +206,170 @@ impl Workspace {
         }
     }
 
+    fn choose_backup_file(&mut self, connection_id: String, database: String, restore: bool, cx: &mut Context<Self>) {
+        if restore {
+            let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Restore".into()),
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok(Ok(Some(paths))) = receiver.await
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    this.update(cx, |this, cx| this.open_modal(ModalKind::ConfirmRestore { connection_id, database, path }, cx)).ok();
+                }
+            })
+            .detach();
+            return;
+        }
+        let file_based = self
+            .explorer
+            .read(cx)
+            .connections()
+            .iter()
+            .find(|config| config.id == connection_id)
+            .is_some_and(|config| config.driver.is_file_based());
+        let extension = if file_based { "sqlite" } else { "sql" };
+        let directory = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
+        let receiver = cx.prompt_for_new_path(&directory, Some(&format!("{database}-backup.{extension}")));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = receiver.await {
+                this.update(cx, |this, cx| this.run_backup(connection_id, database, path, false, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn run_backup(&mut self, connection_id: String, database: String, path: std::path::PathBuf, restore: bool, cx: &mut Context<Self>) {
+        let explorer = self.explorer.read(cx);
+        let Some(config) = explorer.connections().iter().find(|config| config.id == connection_id).cloned() else { return };
+        let session = explorer.session(&connection_id);
+        let endpoint = match explorer.tunnel_port(&connection_id) {
+            Some(port) => crate::backup::Endpoint { host: "127.0.0.1".into(), port },
+            None => crate::backup::Endpoint { host: config.host.clone(), port: config.port },
+        };
+        let verb = if restore { "Restoring" } else { "Backing up" };
+        self.show_toast(ToastKind::Info, format!("{verb} {database}…"), cx);
+        let label = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_string();
+        let task = db_runtime::spawn(cx, async move {
+            if config.driver.is_file_based() {
+                let session = session.ok_or_else(|| anyhow::anyhow!("Connect to the SQLite file first"))?;
+                std::fs::remove_file(&path).ok();
+                let request = db_core::ExecuteRequest {
+                    database: None,
+                    statements: vec![crate::backup::sqlite_backup_sql(&path)],
+                    row_limit: 1,
+                };
+                let results = session.execute(request, db_core::ExecutionHandle::default()).await?;
+                if let Some(error) = results.into_iter().find_map(|result| result.outcome.err()) {
+                    anyhow::bail!(error.message);
+                }
+                return Ok(());
+            }
+            let password = crate::connections::load_password(&config.id).await?;
+            let command = if restore {
+                crate::backup::restore_command(&config, &endpoint, &database, password.as_deref(), &path)?
+            } else {
+                crate::backup::backup_command(&config, &endpoint, &database, password.as_deref(), &path)?
+            };
+            tokio::task::spawn_blocking(move || crate::backup::run(&command)).await?
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    let message = if restore { format!("Restored {label}") } else { format!("Backed up to {label}") };
+                    this.show_toast(ToastKind::Success, message, cx);
+                }
+                Err(error) => this.show_toast(ToastKind::Error, format!("{error:#}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_diagram(&mut self, connection_id: String, database: String, schema: String, cx: &mut Context<Self>) {
+        let key: gpui::SharedString = format!("diagram:{connection_id}/{database}/{schema}").into();
+        if self.focus_tab_with_key(&key, cx) {
+            return;
+        }
+        let Some(session) = self.explorer.read(cx).session(&connection_id) else {
+            self.show_toast(ToastKind::Info, "Connect first, then open the diagram", cx);
+            return;
+        };
+        let view = cx.new(|cx| DiagramView::new(session, database, schema, cx));
+        self._subscriptions.push(cx.subscribe(&view, |this, _, event: &DiagramEvent, cx| match event {
+            DiagramEvent::Toast(kind, message) => this.show_toast(*kind, message.clone(), cx),
+        }));
+        self.open_tab(TabKind::Diagram { key, view }, cx);
+    }
+
+    fn open_server(&mut self, connection_id: String, roles: bool, cx: &mut Context<Self>) {
+        let section = if roles { ServerSection::Roles } else { ServerSection::Sessions };
+        let key: gpui::SharedString = format!("server:{connection_id}").into();
+        if let Some(TabKind::Server { view, .. }) = self.tabs.iter().find(|tab| tab.key().as_deref() == Some(key.as_ref())).map(|tab| tab.kind.clone()) {
+            view.update(cx, |view, cx| view.show_section(section, cx));
+            self.focus_tab_with_key(&key, cx);
+            return;
+        }
+        let explorer = self.explorer.read(cx);
+        let Some(session) = explorer.session(&connection_id) else {
+            self.show_toast(ToastKind::Info, "Connect first, then open the server monitor", cx);
+            return;
+        };
+        let name: gpui::SharedString = explorer
+            .connections()
+            .iter()
+            .find(|config| config.id == connection_id)
+            .map(|config| config.display_name())
+            .unwrap_or_default()
+            .into();
+        let view = cx.new(|cx| ServerView::new(session, name, section, cx));
+        self._subscriptions.push(cx.subscribe(&view, |this, _, event: &ServerViewEvent, cx| match event {
+            ServerViewEvent::Toast(kind, message) => this.show_toast(*kind, message.clone(), cx),
+        }));
+        self.open_tab(TabKind::Server { key, view }, cx);
+    }
+
     fn open_table(&mut self, target: TableTarget, cx: &mut Context<Self>) {
         let key = target.key();
         if self.focus_tab_with_key(&key, cx) {
             return;
         }
-        let view = cx.new(|cx| TableView::new(target, cx));
-        self._subscriptions.push(cx.subscribe(&view, |this, _, event: &TableViewEvent, cx| match event {
+        self.open_table_view(target, Vec::new(), cx);
+    }
+
+    fn open_table_view(&mut self, target: TableTarget, filters: Vec<db_core::Filter>, cx: &mut Context<Self>) {
+        let key = target.key();
+        let view = cx.new(|cx| TableView::new(target, filters, cx));
+        self._subscriptions.push(cx.subscribe(&view, |this, view, event: &TableViewEvent, cx| match event {
             TableViewEvent::Toast(kind, message) => this.show_toast(*kind, message.clone(), cx),
+            TableViewEvent::OpenReferenced { database, schema, table, filters } => {
+                let source = view.read(cx).target().clone();
+                let target = TableTarget {
+                    database: database.clone(),
+                    schema: schema.clone(),
+                    table: table.clone(),
+                    kind: db_core::ObjectKind::Table,
+                    ..source
+                };
+                let key = target.key();
+                if let Some(TabKind::Table { view: existing, .. }) = this
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.key().as_deref() == Some(key.as_ref()))
+                    .map(|tab| tab.kind.clone())
+                {
+                    existing.update(cx, |existing, cx| existing.set_external_filters(filters.clone(), cx));
+                    this.focus_tab_with_key(&key, cx);
+                } else {
+                    this.open_table_view(target, filters.clone(), cx);
+                }
+            }
         }));
+        self._subscriptions.push(cx.observe(&view, |_, _, cx| cx.notify()));
         self.open_tab(TabKind::Table { key, view }, cx);
     }
 
@@ -258,7 +442,9 @@ impl Workspace {
         match event {
             QueryTabEvent::Toast(kind, message) => self.show_toast(*kind, message.clone(), cx),
             QueryTabEvent::TitleChanged => cx.notify(),
+            QueryTabEvent::OpenAiSettings => self.open_ai_settings(&OpenAiSettings, window, cx),
             QueryTabEvent::HistoryRecorded => {
+                self.note_query_ran(cx);
                 if let Some(history) = &self.history {
                     history.update(cx, |history, cx| history.refresh(cx));
                 }
@@ -297,6 +483,28 @@ impl Workspace {
         tab.update(cx, |tab, cx| tab.save_as(name, cx));
     }
 
+    fn open_ai_settings(&mut self, _: &OpenAiSettings, _: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_tab_with_key("ai-settings", cx) {
+            return;
+        }
+        let view = cx.new(crate::assistant::AiSettingsView::new);
+        self._subscriptions.push(cx.subscribe(&view, |this, _, event: &crate::assistant::AiSettingsEvent, cx| match event {
+            crate::assistant::AiSettingsEvent::Toast(kind, message) => this.show_toast(*kind, message.clone(), cx),
+        }));
+        self.open_tab(TabKind::AiSettings { view }, cx);
+    }
+
+    fn open_shortcuts(&mut self, _: &OpenShortcuts, _: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_tab_with_key("shortcuts", cx) {
+            return;
+        }
+        let view = cx.new(crate::shortcuts_view::ShortcutsView::new);
+        self._subscriptions.push(cx.subscribe(&view, |this, _, event: &crate::shortcuts_view::ShortcutsEvent, cx| match event {
+            crate::shortcuts_view::ShortcutsEvent::Toast(kind, message) => this.show_toast(*kind, message.clone(), cx),
+        }));
+        self.open_tab(TabKind::Shortcuts { view }, cx);
+    }
+
     fn open_history(&mut self, _: &OpenHistory, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_tab_with_key("history", cx) {
             if let Some(history) = &self.history {
@@ -327,13 +535,15 @@ impl Workspace {
             Command { label: "New Query Tab", shortcut: "⌘T", action: Box::new(NewQueryTab) },
             Command { label: "New Connection", shortcut: "⌘N", action: Box::new(NewConnection) },
             Command { label: "Query History", shortcut: "⌘Y", action: Box::new(OpenHistory) },
+            Command { label: "AI Settings (Ciel)", shortcut: "", action: Box::new(OpenAiSettings) },
+            Command { label: "Keyboard Shortcuts", shortcut: "⇧⌘/", action: Box::new(OpenShortcuts) },
             Command { label: "Toggle Sidebar", shortcut: "⌘B", action: Box::new(ToggleSidebar) },
             Command { label: "Toggle Light/Dark Theme", shortcut: "⇧⌘L", action: Box::new(ToggleTheme) },
             Command { label: "Close Tab", shortcut: "⌘W", action: Box::new(CloseTab) },
             Command { label: "Next Tab", shortcut: "⌃⇥", action: Box::new(NextTab) },
             Command { label: "Previous Tab", shortcut: "⌃⇧⇥", action: Box::new(PreviousTab) },
             Command { label: "Open Settings File", shortcut: "⌘,", action: Box::new(OpenSettingsFile) },
-            Command { label: "Reveal Logs in Finder", shortcut: "", action: Box::new(RevealLogs) },
+            Command { label: "Show Logs Folder", shortcut: "", action: Box::new(RevealLogs) },
             Command { label: "UI Gallery", shortcut: "⇧⌘G", action: Box::new(OpenGallery) },
             Command { label: "About Strata", shortcut: "", action: Box::new(About) },
             Command { label: "Quit Strata", shortcut: "⌘Q", action: Box::new(Quit) },
@@ -421,9 +631,11 @@ impl Workspace {
             .bg(colors.panel)
             .border_b_1()
             .border_color(colors.border_subtle)
+            .gap_2()
             .text_sm()
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(colors.text_muted)
+            .child(gpui::img(crate::brand::mark()).w(px(18.)).h(px(16.)))
             .child("Strata")
     }
 }
@@ -450,6 +662,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_query_tab))
             .on_action(cx.listener(Self::open_gallery))
             .on_action(cx.listener(Self::open_history))
+            .on_action(cx.listener(Self::open_ai_settings))
+            .on_action(cx.listener(Self::open_shortcuts))
             .on_action(cx.listener(Self::open_command_palette))
             .on_action(cx.listener(Self::about))
             .on_action(cx.listener(Self::close_active_tab))
@@ -467,6 +681,7 @@ impl Render for Workspace {
             .font_family(ui_font)
             .when(self.resizing_sidebar, |root| root.cursor(gpui::CursorStyle::ResizeLeftRight))
             .child(self.render_title_bar(cx))
+            .children(self.render_notices(cx))
             .child(
                 div()
                     .flex()

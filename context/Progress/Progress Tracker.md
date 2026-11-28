@@ -12,11 +12,11 @@ Tick a box when a deliverable is merged and demoed. Update the module's `status`
 | [[Phase 1 - Connections & Explorer\|1 · Connections & Explorer]] | 7 | 7 |
 | [[Phase 2 - Data Browser\|2 · Data Browser]] | 7 | 7 |
 | [[Phase 3 - SQL Editor\|3 · SQL Editor]] | 8 | 8 |
-| [[Phase 4 - Editing & Structure\|4 · Editing & Structure]] | 0 | 6 |
-| [[Phase 5 - Power Tools\|5 · Power Tools]] | 0 | 7 |
-| [[Phase 6 - AI Assist\|6 · AI Assist]] | 0 | 7 |
-| [[Phase 7 - Agent\|7 · Agent]] | 0 | 6 |
-| [[Phase 8 - Polish & Distribution\|8 · Polish & Distribution]] | 0 | 5 |
+| [[Phase 4 - Editing & Structure\|4 · Editing & Structure]] | 6 | 6 |
+| [[Phase 5 - Power Tools\|5 · Power Tools]] | 7 | 7 |
+| [[Phase 6 - AI Assist\|6 · AI Assist]] | 7 | 7 |
+| [[Phase 7 - Agent\|7 · Agent]] | 6 | 6 |
+| [[Phase 8 - Polish & Distribution\|8 · Polish & Distribution]] | 4 | 5 |
 
 ## Phase 0 — Foundation
 Modules: [[App Shell]], [[UI Kit]], [[Theme]], [[Settings]], [[App Storage]], [[Actions & Keymap]], [[Logging & Diagnostics]], [[Async Runtime Bridge]]
@@ -68,53 +68,53 @@ Modules: [[SQL Editor]], [[SQL Language]], [[Query History]], [[Saved Queries]],
 ## Phase 4 — Editing & Structure
 Modules: [[Inline Editing]], [[Structure Editor]], [[FK Navigation]], [[Transactions]]
 
-- [ ] Inline cell edit with pending-changes buffer (review → apply / discard)
-- [ ] Insert / duplicate / delete rows; generated SQL preview
-- [ ] Transaction mode: manual commit / rollback indicator
-- [ ] Structure tab: columns, indexes, FKs, triggers, DDL view
-- [ ] Alter table via forms with DDL preview before apply
-- [ ] Click FK value → jump to referenced row
+- [x] Inline cell edit with pending-changes buffer (review → apply / discard)
+- [x] Insert / duplicate / delete rows; generated SQL preview
+- [x] Transaction mode: manual commit / rollback indicator
+- [x] Structure tab: columns, indexes, FKs, triggers, DDL view
+- [x] Alter table via forms with DDL preview before apply
+- [x] Click FK value → jump to referenced row
 
 ## Phase 5 — Power Tools
 Modules: [[SSH Tunnel]], [[SQLite Driver]], [[ER Diagram]], [[Explain Visualizer]], [[Server Monitor]], [[Users & Roles]], [[Backup & Restore]]
 
-- [ ] SSH tunnel + SSL certs per connection
-- [ ] SQLite driver
-- [ ] ER diagram of a schema (auto layout, export PNG/SVG)
-- [ ] EXPLAIN / EXPLAIN ANALYZE visualizer
-- [ ] Server monitor: sessions, running queries, locks, kill query
-- [ ] Users & roles / grants viewer
-- [ ] Import CSV/JSON into table; export table/query; dump & restore (pg_dump / mysqldump)
+- [x] SSH tunnel + SSL certs per connection
+- [x] SQLite driver
+- [x] ER diagram of a schema (auto layout, export SVG; PNG later)
+- [x] EXPLAIN / EXPLAIN ANALYZE visualizer
+- [x] Server monitor: sessions, running queries, locks, kill query
+- [x] Users & roles / grants viewer
+- [x] Import CSV/JSON into table; export table/query; dump & restore (pg_dump / mysqldump)
 
 ## Phase 6 — AI Assist
 Modules: [[AI Provider]], [[AI Schema Context]], [[AI Assist]], [[AI Chat Panel]]
 
-- [ ] Provider settings: base URL, API key (Keychain), model — any OpenAI-compatible endpoint
-- [ ] Presets: OpenAI, OpenRouter, Groq, Together, Azure OpenAI, Ollama, LM Studio
-- [ ] Streaming chat completions (SSE) + tool-call support
-- [ ] Schema context builder (relevant tables/columns only, token budget)
-- [ ] Natural language → SQL inserted in editor (never auto-run)
-- [ ] Explain query / fix error / optimize suggestions
-- [ ] Chat side panel per connection
+- [x] Provider settings: base URL, API key (Keychain), model — any OpenAI-compatible endpoint
+- [x] Presets: OpenAI, OpenRouter, Groq, Together, Azure OpenAI, Ollama, LM Studio
+- [x] Streaming chat completions (SSE) + tool-call support
+- [x] Schema context builder (relevant tables/columns only, token budget)
+- [x] Natural language → SQL inserted in editor (never auto-run)
+- [x] Explain query / fix error / optimize suggestions
+- [x] Chat side panel per connection
 
 ## Phase 7 — Agent
 Modules: [[Agent Runtime]], [[Agent Tools]], [[Safety Guard]], [[MCP Integration]]
 
-- [ ] Agent loop over OpenAI tool-calling format (see [[OpenAI-Compatible Providers]])
-- [ ] Tools: list_schemas, describe_table, sample_rows, run_read_query, explain, propose_write
-- [ ] Read-only by default; writes require explicit user approval with diff preview
-- [ ] Row / time / cost limits, per-connection permissions
-- [ ] Visible step-by-step transcript, stop button
-- [ ] Expose app tools as an MCP server; optionally consume external MCP servers
+- [x] Agent loop over OpenAI tool-calling format (see [[OpenAI-Compatible Providers]])
+- [x] Tools: list_tables, describe_table, run_query (covers samples and EXPLAIN), propose_change
+- [x] Read-only by default; writes require explicit user approval with diff preview
+- [x] Row / time / cost limits, per-connection permissions
+- [x] Visible step-by-step transcript, stop button
+- [x] Expose app tools as an MCP server (`strata mcp`); consuming external MCP servers left for later
 
 ## Phase 8 — Polish & Distribution
 Modules: [[Updater & Distribution]], [[Onboarding & Docs]], [[Testing & CI]]
 
-- [ ] Themes + font settings, keymap editor
-- [ ] Workspaces / restore open tabs on launch
-- [ ] Code signing + notarization, DMG, auto-update
-- [ ] Windows + Linux builds
-- [ ] Crash reports (opt-in), docs site, onboarding
+- [x] Themes + font settings, keymap editor (`keymap.toml` + Keyboard Shortcuts tab)
+- [x] Workspaces / restore open tabs on launch (query tabs)
+- [ ] Code signing + notarization, DMG, auto-update (release workflow and update notice written; waiting on the first tagged release and Apple secrets)
+- [x] Windows + Linux builds (CI green on macOS, Linux and Windows, 2026-11-28)
+- [x] Crash reports (local only), user guide, onboarding checklist
 
 ## Context setup
 - [x] Context vault, phases, modules and tracker created (2026-11-27)

@@ -1,7 +1,7 @@
 use gpui::{App, Menu, MenuItem};
 
 use crate::actions::{
-    About, CloseTab, NewConnection, NewQueryTab, NextTab, OpenCommandPalette, OpenGallery, OpenHistory,
+    About, CloseTab, OpenAiSettings, NewConnection, NewQueryTab, NextTab, OpenCommandPalette, OpenGallery, OpenHistory, OpenShortcuts,
     OpenSettingsFile, PreviousTab, Quit, RevealLogs, ToggleSidebar, ToggleTheme,
 };
 
@@ -11,7 +11,9 @@ pub fn init(cx: &mut App) {
             MenuItem::action("About Strata", About),
             MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettingsFile),
-            MenuItem::action("Reveal Logs in Finder", RevealLogs),
+            MenuItem::action("AI Settings…", OpenAiSettings),
+            MenuItem::action("Keyboard Shortcuts", OpenShortcuts),
+            MenuItem::action("Show Logs Folder", RevealLogs),
             MenuItem::separator(),
             MenuItem::action("Quit Strata", Quit),
         ]),

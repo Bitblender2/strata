@@ -11,7 +11,10 @@ tags: [ai, agent]
 4. Repeat until a final answer, the step limit (default 12), or the user presses Stop.
 5. Stream every step into the transcript UI.
 
-## Tools (JSON-schema, OpenAI `tools` format)
+## Implementation (Phase 7)
+Tools in the app: `list_tables`, `describe_table`, `run_query`, `propose_change`. Which ones the model gets depends on the connection's **AI access** (Off / Schema only / Read data / Read + propose changes) and the *Live data* setting; production and read-only connections are capped at Read data. `propose_change` dry-runs DML in a rolled-back transaction, shows an approval card (SQL, reason, row count) and waits for Approve/Reject; DDL is shown without a dry run.
+
+## Original plan: tools (JSON-schema, OpenAI `tools` format)
 | Tool | Effect | Approval |
 |---|---|---|
 | `list_schemas` | read | auto |

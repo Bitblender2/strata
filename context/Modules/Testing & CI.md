@@ -14,6 +14,8 @@ tags: [module, phase-8, layer/core]
 
 ## Scope
 - Started in Phase 0, hardened in Phase 8
+- `.github/workflows/ci.yml`: comment check, `cargo test --workspace` and a build on macOS; builds on Linux (apt libraries listed in the workflow) and Windows (Git Bash runs `fetch_vendor.sh`, with MSYS path conversion off).
+- Live database and AI tests are gated by environment variables and skipped in CI.
 
 ## Depends on
 - _(none)_

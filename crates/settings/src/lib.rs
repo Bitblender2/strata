@@ -18,6 +18,34 @@ pub enum ThemeSetting {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct AiSettings {
+    pub provider: String,
+    pub base_url: String,
+    pub model: String,
+    pub temperature: f32,
+    pub azure_api_version: String,
+    pub max_context_chars: usize,
+    pub agent_can_query: bool,
+    pub max_agent_steps: u32,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            provider: "openai".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            model: String::new(),
+            temperature: 0.2,
+            azure_api_version: "2024-10-21".into(),
+            max_context_chars: 12_000,
+            agent_can_query: true,
+            max_agent_steps: 8,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub theme: ThemeSetting,
     pub ui_font_family: String,
@@ -26,6 +54,8 @@ pub struct Settings {
     pub mono_font_size: f32,
     pub query_row_limit: u32,
     pub confirm_destructive_queries: bool,
+    pub check_for_updates: bool,
+    pub ai: AiSettings,
 }
 
 impl Default for Settings {
@@ -38,6 +68,8 @@ impl Default for Settings {
             mono_font_size: 13.,
             query_row_limit: 500,
             confirm_destructive_queries: true,
+            check_for_updates: true,
+            ai: AiSettings::default(),
         }
     }
 }
@@ -166,10 +198,12 @@ mod tests {
 
     #[test]
     fn round_trips_through_toml() {
-        let settings = Settings {
+        let mut settings = Settings {
             ui_zoom: 1.25,
             ..Settings::default()
         };
+        settings.ai.model = "gpt-4o-mini".into();
+        settings.ai.provider = "openrouter".into();
         let parsed = Settings::parse(&settings.to_toml().unwrap()).unwrap();
         assert_eq!(parsed, settings);
     }

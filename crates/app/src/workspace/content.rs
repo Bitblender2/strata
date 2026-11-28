@@ -15,6 +15,10 @@ impl Workspace {
             Some(TabKind::Gallery) => self.render_gallery(cx).into_any_element(),
             Some(TabKind::Query { view, .. }) => view.into_any_element(),
             Some(TabKind::History { view }) => view.into_any_element(),
+            Some(TabKind::Server { view, .. }) => view.into_any_element(),
+            Some(TabKind::Diagram { view, .. }) => view.into_any_element(),
+            Some(TabKind::AiSettings { view }) => view.into_any_element(),
+            Some(TabKind::Shortcuts { view }) => view.into_any_element(),
             None => placeholder("No open tabs", "Press ⌘T for a query tab or ⌘N for a connection.", cx)
                 .into_any_element(),
         }
@@ -39,6 +43,7 @@ impl Workspace {
                     .flex_col()
                     .items_center()
                     .gap_1()
+                    .child(gpui::img(crate::brand::icon()).size(px(96.)))
                     .child(
                         div()
                             .text_size(px(34.))
@@ -82,6 +87,7 @@ impl Workspace {
                         )),
                     ),
             )
+            .children(self.render_onboarding(cx))
     }
 
     pub(super) fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {

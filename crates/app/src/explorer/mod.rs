@@ -24,6 +24,7 @@ pub struct TableTarget {
     pub table: String,
     pub kind: ObjectKind,
     pub show_schema: bool,
+    pub read_only: bool,
 }
 
 impl TableTarget {
@@ -50,6 +51,9 @@ pub struct NewQueryRequest {
 
 pub enum ExplorerEvent {
     NewQuery(NewQueryRequest),
+    OpenServer { connection_id: ConnectionId, roles: bool },
+    OpenDiagram { connection_id: ConnectionId, database: String, schema: String },
+    Backup { connection_id: ConnectionId, database: String, restore: bool },
     NewConnection,
     EditConnection(ConnectionConfig),
     DeleteConnection(ConnectionConfig),
@@ -110,6 +114,13 @@ impl Explorer {
         self.sessions.get(id).and_then(SessionState::session)
     }
 
+    pub fn tunnel_port(&self, id: &ConnectionId) -> Option<u16> {
+        match self.sessions.get(id) {
+            Some(SessionState::Connected { tunnel: Some(tunnel), .. }) => Some(tunnel.local_port()),
+            _ => None,
+        }
+    }
+
     pub fn is_connecting(&self, id: &ConnectionId) -> bool {
         matches!(self.sessions.get(id), Some(SessionState::Connecting))
     }
@@ -118,6 +129,17 @@ impl Explorer {
         let selected = self.selected.as_ref()?;
         let id = selected.split('/').next()?;
         self.connections.iter().any(|config| config.id == id).then(|| id.to_string())
+    }
+
+    pub fn selected_database(&self) -> Option<String> {
+        let selected = self.selected.as_ref()?;
+        let mut parts = selected.split('/');
+        let connection = parts.next()?;
+        let database = parts.next()?;
+        self.connections
+            .iter()
+            .any(|config| config.id == connection && !config.driver.is_file_based())
+            .then(|| database.to_string())
     }
 
     pub fn connected_count(&self) -> usize {
@@ -175,9 +197,10 @@ impl Explorer {
             let result = task.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok((session, server)) => {
+                    Ok(connections::Connected { session, server, tunnel }) => {
                         let version = connections::short_version(&server.version);
-                        this.sessions.insert(id.clone(), SessionState::Connected { session, server });
+                        let tunnel = tunnel.map(Arc::new);
+                        this.sessions.insert(id.clone(), SessionState::Connected { session, server, tunnel });
                         cx.emit(ExplorerEvent::Toast(ToastKind::Success, format!("Connected to {name} ({version})").into()));
                         let node = Node::connection(&id, name.clone());
                         this.load_children(&node, cx);
@@ -320,6 +343,11 @@ impl Explorer {
             } => {
                 if let Some(session) = self.session_for(node) {
                     let show_schema = session.driver().has_schemas();
+                    let read_only = self
+                        .connections
+                        .iter()
+                        .find(|config| config.id == node.connection_id)
+                        .is_some_and(|config| config.read_only);
                     cx.emit(ExplorerEvent::OpenTable(TableTarget {
                         session,
                         connection_id: node.connection_id.clone(),
@@ -329,6 +357,7 @@ impl Explorer {
                         table: name.clone(),
                         kind: *kind,
                         show_schema,
+                        read_only,
                     }));
                 }
                 cx.notify();
@@ -521,6 +550,27 @@ impl Explorer {
                             this.refresh(&refresh_node, cx);
                         }),
                     ));
+                let server_capable = connected && config.as_ref().is_some_and(|config| !config.driver.is_file_based());
+                if server_capable {
+                    let monitor_id = id.clone();
+                    let roles_id = id.clone();
+                    context_menu = context_menu
+                        .entry(ContextMenuEntry::Separator)
+                        .entry(ContextMenuEntry::item(
+                            "Server Monitor",
+                            cx.listener(move |this, _, _, cx| {
+                                close(this, cx);
+                                cx.emit(ExplorerEvent::OpenServer { connection_id: monitor_id.clone(), roles: false });
+                            }),
+                        ))
+                        .entry(ContextMenuEntry::item(
+                            "Users & Roles",
+                            cx.listener(move |this, _, _, cx| {
+                                close(this, cx);
+                                cx.emit(ExplorerEvent::OpenServer { connection_id: roles_id.clone(), roles: true });
+                            }),
+                        ));
+                }
                 if let Some(config) = config {
                     let edit_config = config.clone();
                     context_menu = context_menu
@@ -602,6 +652,57 @@ impl Explorer {
             }
             _ => {
                 let refresh_node = node.clone();
+                let has_schemas = self.session_for(&node).is_some_and(|session| session.driver().has_schemas());
+                let diagram_target = match &node.kind {
+                    NodeKind::Schema { database, schema } => Some((database.clone(), schema.clone())),
+                    NodeKind::Database { database } if !has_schemas => Some((database.clone(), database.clone())),
+                    _ => None,
+                };
+                if let NodeKind::Database { database } = &node.kind {
+                    let file_based = self
+                        .connections
+                        .iter()
+                        .find(|config| config.id == node.connection_id)
+                        .is_some_and(|config| config.driver.is_file_based());
+                    let backup_id = node.connection_id.clone();
+                    let backup_database = database.clone();
+                    context_menu = context_menu.entry(ContextMenuEntry::item(
+                        "Back Up Database…",
+                        cx.listener(move |this, _, _, cx| {
+                            close(this, cx);
+                            cx.emit(ExplorerEvent::Backup { connection_id: backup_id.clone(), database: backup_database.clone(), restore: false });
+                        }),
+                    ));
+                    if !file_based {
+                        let restore_id = node.connection_id.clone();
+                        let restore_database = database.clone();
+                        context_menu = context_menu.entry(
+                            ContextMenuEntry::item(
+                                "Restore into Database…",
+                                cx.listener(move |this, _, _, cx| {
+                                    close(this, cx);
+                                    cx.emit(ExplorerEvent::Backup { connection_id: restore_id.clone(), database: restore_database.clone(), restore: true });
+                                }),
+                            )
+                            .destructive(),
+                        );
+                    }
+                    context_menu = context_menu.entry(ContextMenuEntry::Separator);
+                }
+                if let Some((database, schema)) = diagram_target {
+                    let connection_id = node.connection_id.clone();
+                    context_menu = context_menu.entry(ContextMenuEntry::item(
+                        "ER Diagram",
+                        cx.listener(move |this, _, _, cx| {
+                            close(this, cx);
+                            cx.emit(ExplorerEvent::OpenDiagram {
+                                connection_id: connection_id.clone(),
+                                database: database.clone(),
+                                schema: schema.clone(),
+                            });
+                        }),
+                    ));
+                }
                 context_menu = context_menu.entry(ContextMenuEntry::item(
                     "Refresh",
                     cx.listener(move |this, _, _, cx| {

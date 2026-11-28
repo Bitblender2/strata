@@ -28,6 +28,13 @@ pub fn load_value(cx: &App, key: &str) -> Option<String> {
     })
 }
 
+pub fn save_value_now(cx: &App, key: &str, value: &str) {
+    let store = store(cx);
+    if let Err(error) = db_runtime::block_on(cx, store.set_value(key, value)) {
+        tracing::warn!("could not save {key}: {error:#}");
+    }
+}
+
 pub fn save_value(cx: &App, key: &'static str, value: String) {
     let store = store(cx);
     let task = db_runtime::spawn(cx, async move { store.set_value(key, &value).await });

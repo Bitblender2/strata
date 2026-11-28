@@ -4,6 +4,58 @@ tags: [log]
 ---
 # Changelog
 
+## 2026-11-28 (Phase 8: polish)
+- CI passes on macOS (tests), Linux and Windows (builds).
+- Custom shortcuts in `keymap.toml` and a Keyboard Shortcuts tab (⇧⌘/) with search and Reload. See [[Actions & Keymap]].
+- Query tabs are restored on launch.
+- Local crash reports with a notice on next launch; update notice from GitHub Releases (`check_for_updates`).
+- Getting started checklist on the welcome screen; user guide in `docs/USER_GUIDE.md`. See [[Onboarding & Docs]].
+- Release workflow (universal DMG, Linux tarball, Windows zip) and a Windows fix for `fetch_vendor.sh`. See [[ADR-009 CI, releases and update notices]].
+- Logs go to the settings folder on Linux and Windows instead of `~/Library/Logs`.
+
+## 2026-11-28 (logo and app icon)
+- Strata logo (flowing layers) and app icon; `Strata.icns`, PNGs and a transparent mark generated from SVG by `scripts/build_icons.sh`. See [[Brand]].
+- Logo on the welcome screen and in the title bar; `scripts/bundle_macos.sh` builds `Strata.app` with the icon.
+
+## 2026-11-28 (Ciel formats replies)
+- Ciel's replies are rendered as Markdown: headings, paragraphs, **bold** / *italic* / `code` / strikethrough / links, bullet and numbered lists (nested), quotes, rules and tables; SQL code blocks keep Insert / Replace / Copy. Parser in `assistant/markdown.rs` (tested; leaves `snake_case` and `2 * 3` alone).
+- System prompt asks for short paragraphs and lists.
+
+## 2026-11-28 (assistant named Ciel)
+- The AI assistant is now **Ciel**: panel title, reply labels ("Ciel · using <database>"), ✦ Ciel button, Fix with Ciel / Ask Ciel to optimize, connection-form texts, AI Settings · Ciel, system prompt and README.
+
+## 2026-11-28 (Phase 7 complete)
+- Per-connection AI access (migration 3) and access-aware tools; production/read-only connections never allow AI changes.
+- `propose_change`: dry-run row count (transaction rolled back) and Approve & run / Reject cards.
+- `strata mcp`: MCP server over stdio with read-only tools; verified with the real binary.
+- Resizable AI panel (drag, collapse, double-click to reset).
+- 90 tests pass; no warnings.
+
+## 2026-11-28 (agent: read-only queries)
+- AI panel runs read-only queries itself and shows results as tables; step cards with SQL and Open in editor.
+- Two-layer read-only safety (`sql_lang::read_only_violation` + driver `query_read_only`), live-tested to refuse writes on all three databases.
+- *Asking about* database picker in the AI panel, synced with the query tab; database inferred from the question; no silent guessing on MySQL; ⌘T uses the database selected in the sidebar.
+- AI Settings: *Live data* switch.
+- 87 tests pass, plus live agent test (correct answer from real data).
+
+## 2026-11-28 (Phase 6 complete)
+- New `ai` crate (OpenAI-compatible streaming client, presets, schema context, prompts).
+- AI Settings tab; AI panel in query tabs with chat, Write SQL, Explain, Fix error, Optimize; Fix with AI on errors; Ask AI to optimize on plans.
+- API key in the Keychain; settings in `[ai]`; only schema names are sent.
+- 81 tests pass (includes a live provider test); no warnings.
+
+## 2026-11-28 (Phase 5 complete)
+- SSH tunnels (system ssh) and SSL certificate verification; SQLite driver; server monitor with cancel/terminate; users, roles and grants; EXPLAIN / EXPLAIN ANALYZE plan view; ER diagrams with SVG export; CSV/JSON import, CSV/JSON/SQL/TSV export; backup and restore via the database client tools. See [[ADR-008 System ssh and client tools]].
+- 69 tests pass (live Postgres/MySQL, real SQLite file, real pg_dump); no warnings.
+
+## 2026-11-28 (Phase 4 complete)
+- [[Inline Editing]]: pending-changes buffer, review dialog with generated SQL, all-or-nothing apply, insert / duplicate / delete rows, NULL and DEFAULT.
+- [[Structure Editor]]: add / edit / drop columns, add / drop indexes with live DDL preview; Triggers and DDL tabs.
+- [[FK Navigation]]: ⌘-click foreign-key values to open the referenced row.
+- [[Transactions]]: manual-commit mode in query tabs.
+- `db_core`: `build_mutation`, `schema_change_sql`, public SQL dialects; drivers gained `apply_mutations`, `run_ddl`, `table_ddl`, `open_transaction`.
+- 51 tests pass (live editing round-trips on Postgres and MySQL); no warnings.
+
 ## 2026-11-27 (Phase 3 complete)
 - New crates: `sql_lang` (tokenizer, statement splitting, statement under cursor, referenced tables, formatter), `editor` (GPUI SQL editor). See [[ADR-007 Own SQL lexer and editor]].
 - [[SQL Editor]]: line numbers, highlighting, selection (mouse, shift, double/triple click), word and line moves, auto-indent, Tab/⇧Tab, ⌘/ comments, undo/redo with typing groups, clipboard, IME, error-line marker, autocomplete popup (ctrl-space or typing).

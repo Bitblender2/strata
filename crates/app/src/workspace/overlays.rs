@@ -23,6 +23,11 @@ pub(super) enum ModalKind {
         summary: SharedString,
         all: bool,
     },
+    ConfirmRestore {
+        connection_id: String,
+        database: String,
+        path: std::path::PathBuf,
+    },
 }
 
 pub(super) struct ToastItem {
@@ -165,6 +170,22 @@ impl Workspace {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.close_modal(cx);
                                 run_tab.update(cx, |tab, cx| tab.run_confirmed(all, cx));
+                            })),
+                    )
+            }
+            ModalKind::ConfirmRestore { connection_id, database, path } => {
+                let restore_path = path.clone();
+                Modal::new(format!("Restore into “{database}”?"))
+                    .width(520.)
+                    .child(format!("Strata will run every statement in {} against {database}.", path.display()))
+                    .child(div().text_color(colors.danger).child("A restore can overwrite or duplicate existing data. Back up first if you're not sure."))
+                    .footer_item(Button::new("restore-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))))
+                    .footer_item(
+                        Button::new("restore-confirm", "Restore")
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_modal(cx);
+                                this.run_backup(connection_id.clone(), database.clone(), restore_path.clone(), true, cx);
                             })),
                     )
             }

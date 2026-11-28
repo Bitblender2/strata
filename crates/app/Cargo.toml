@@ -11,26 +11,40 @@ name = "strata"
 path = "src/main.rs"
 
 [dependencies]
+ai.workspace = true
 anyhow.workspace = true
 db_core.workspace = true
 db_mysql.workspace = true
 db_postgres.workspace = true
 db_runtime.workspace = true
+db_sqlite.workspace = true
+dirs.workspace = true
 editor.workspace = true
 gpui.workspace = true
 grid.workspace = true
+native-tls.workspace = true
+net.workspace = true
 gpui_platform.workspace = true
 paths.workspace = true
 secrets.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 sql_lang.workspace = true
 storage.workspace = true
 theme.workspace = true
 tokio.workspace = true
+toml.workspace = true
 transfer.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber.workspace = true
+ureq.workspace = true
 ui.workspace = true
 uuid.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
+[dev-dependencies]
+sqlx.workspace = true
